@@ -1,0 +1,49 @@
+{
+  "name": "more",
+  "version": "0.1.9",
+  "description": "Windows PowerShell and Codex terminal workspace",
+  "main": "dist/main.js",
+  "private": true,
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "build": "tsc --noEmit && node scripts/build.cjs",
+    "test": "npm run build && node --test --test-force-exit tests/terminal.test.cjs",
+    "test:desktop": "npm run build && node tests/desktop.cjs",
+    "package": "npm run build && electron-builder --win portable --x64 --config.electronDist=node_modules/electron/dist"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  },
+  "build": {
+    "appId": "local.pstation.desktop",
+    "productName": "more",
+    "artifactName": "more-${version}.exe",
+    "compression": "store",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/*.js",
+      "dist/*.html",
+      "dist/*.css",
+      "dist/agent-icons/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/**/*"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "signAndEditExecutable": false
+    }
+  }
+}

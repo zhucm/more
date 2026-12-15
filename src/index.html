@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>more</title>
+  <link rel="stylesheet" href="./xterm.css">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./renderer.js"></script>
+</head>
+<body>
+  <aside>
+    <header class="brand">more<button id="add" type="button">＋ 项目</button></header>
+    <nav id="tree" aria-label="项目与终端"></nav>
+  </aside>
+  <main>
+    <header class="toolbar">
+      <div id="notice" role="status"></div>
+      <button id="split" type="button" aria-pressed="false">左右分屏</button>
+    </header>
+    <div id="workspace">
+      <section class="pane" aria-label="左侧终端">
+        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button">重命名</button><button class="close" type="button">关闭</button></header>
+        <div class="surface"></div>
+      </section>
+      <div id="split-divider" role="separator" aria-label="调整分屏宽度" aria-orientation="vertical"
+           aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" tabindex="0" hidden></div>
+      <section class="pane" aria-label="右侧终端" hidden>
+        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button">重命名</button><button class="close" type="button">关闭</button></header>
+        <div class="surface"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="confirm">
+    <form method="dialog">
+      <p>关闭终端可能终止正在运行的任务。</p>
+      <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="close">关闭终端</button></div>
+    </form>
+  </dialog>
+  <dialog id="rename">
+    <form method="dialog">
+      <label>会话名称 <input maxlength="80" required></label>
+      <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="save">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="remove-project-dialog">
+    <form method="dialog">
+      <p>从 more 移除该项目？</p>
+      <p class="dialog-note">项目目录和 Codex 会话历史会保留。该项目正在运行的终端会关闭。</p>
+      <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="remove">移除项目</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
