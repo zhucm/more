@@ -5,6 +5,7 @@ export const agents = {
   deepseek: { name: 'DeepSeek', logo: 'deepseek-color.svg' },
   claude: { name: 'Claude Code', logo: 'claudecode-color.svg' },
   gemini: { name: 'Gemini', logo: 'gemini-color.svg' },
+  agy: { name: 'Antigravity', logo: 'antigravity-color.svg' },
   copilot: { name: 'GitHub Copilot', logo: 'githubcopilot.svg' },
   opencode: { name: 'OpenCode', logo: 'opencode.svg' },
 };

@@ -165,6 +165,95 @@ function agentIcon(agent: Agent) {
   return element;
 }
 
+function renderEmptyPane(surface: HTMLElement, index: number) {
+  let empty = surface.querySelector<HTMLElement>('.empty');
+  if (!empty) {
+    empty = document.createElement('div');
+    empty.className = 'empty';
+    const heading = document.createElement('h2');
+    heading.textContent = '请选择 Agent 新建会话';
+    const cards = document.createElement('fieldset');
+    cards.className = 'agent-cards';
+    cards.setAttribute('aria-label', '可用的 Agent');
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    status.textContent = '正在检测 Agent CLI…';
+    const targetTitle = document.createElement('h3');
+    targetTitle.className = 'empty-projects-title';
+    targetTitle.id = `empty-projects-title-${index}`;
+    targetTitle.textContent = '我的项目列表';
+    const target = document.createElement('fieldset');
+    target.className = 'empty-projects';
+    target.setAttribute('aria-labelledby', targetTitle.id);
+    const toast = document.createElement('p');
+    toast.className = 'empty-project-toast';
+    toast.setAttribute('role', 'status');
+    let toastTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearProjectWarning = () => {
+      toast.textContent = '';
+      target.classList.remove('project-selection-warning');
+      clearTimeout(toastTimer);
+    };
+    target.onchange = clearProjectWarning;
+    empty.append(heading, cards, status, targetTitle, target, toast);
+    surface.replaceChildren(empty);
+
+    void api.availableAgents().then(available => {
+      status.textContent = available.length ? '' : '未检测到可用的 Agent CLI';
+      return available;
+    }).catch((): Agent[] => {
+      status.textContent = '检测 Agent CLI 失败';
+      return [];
+    }).then(available => {
+      for (const agent of Object.keys(agents) as Agent[]) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.dataset.agent = agent;
+        card.disabled = !available.includes(agent);
+        const icon = agentIcon(agent);
+        icon.alt = '';
+        const label = document.createElement('span');
+        label.textContent = agents[agent].name;
+        card.append(icon, label);
+        card.onclick = () => {
+          const selected = target.querySelector<HTMLInputElement>('input:checked');
+          const project = projects.find(item => item.path === selected?.value);
+          if (!project) {
+            clearProjectWarning();
+            toast.textContent = projects.length ? '请先选择项目' : '请先添加一个项目目录';
+            void target.offsetWidth; // Restart the border animation on repeated clicks.
+            target.classList.add('project-selection-warning');
+            toastTimer = setTimeout(clearProjectWarning, 2500);
+            return;
+          }
+          activePane = index;
+          startSession(project, agent);
+        };
+        cards.append(card);
+      }
+    });
+  }
+
+  const target = empty.querySelector<HTMLElement>('.empty-projects')!;
+  if (target.childElementCount !== projects.length) {
+    const previousPath = target.querySelector<HTMLInputElement>('input:checked')?.value;
+    target.replaceChildren(...projects.map(project => {
+      const row = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = `empty-project-${index}`;
+      input.value = project.path;
+      input.checked = project.path === previousPath;
+      const name = document.createElement('span');
+      name.textContent = project.name;
+      const path = document.createElement('span');
+      path.textContent = project.path;
+      row.append(input, name, path);
+      return row;
+    }));
+  }
+}
+
 function renderPanes(focus = false, refreshUsage = false) {
   splitDivider.hidden = !split;
   panes[1].hidden = !split;
@@ -174,7 +263,8 @@ function renderPanes(focus = false, refreshUsage = false) {
     const surface = pane.querySelector<HTMLElement>('.surface')!;
     const title = pane.querySelector<HTMLButtonElement>('.pane-title')!;
     pane.classList.toggle('active', index === activePane);
-    title.textContent = session ? `${session.project.name} / ${session.name}` : index === 0 ? '左侧终端' : '右侧终端';
+    const emptyTitle = split ? (index === 0 ? '左侧会话' : '右侧会话') : 'Welcome';
+    title.textContent = session ? `${session.project.name} / ${session.name}` : emptyTitle;
     title.title = title.textContent;
     if (session?.agent) {
       title.replaceChildren(`${session.project.name} / `, agentIcon(session.agent), session.name);
@@ -184,11 +274,8 @@ function renderPanes(focus = false, refreshUsage = false) {
     if (session) {
       if (surface.firstChild !== session.host) surface.replaceChildren(session.host);
       if (!pane.hidden) session.unread = false;
-    } else if (!surface.querySelector('.empty')) {
-      const empty = document.createElement('div');
-      empty.className = 'empty';
-      empty.textContent = '从左侧选择或新建终端';
-      surface.replaceChildren(empty);
+    } else if (!pane.hidden) {
+      renderEmptyPane(surface, index);
     }
   }
   const activeSession = assignments[activePane];
@@ -848,6 +935,7 @@ addButton.onclick = async () => {
     const existing = projects.find(item => item.path === project.path) ?? project;
     if (existing === project) projects.push(project);
     expanded.add(existing.path);
+    renderPanes();
     renderTree();
     await refreshProject(existing);
   } catch (error) {
@@ -890,16 +978,17 @@ api.onTerminalEvent(event => {
 });
 const paneResizeObserver = new ResizeObserver(fitVisible);
 for (const pane of panes) paneResizeObserver.observe(pane);
-renderPanes();
 addButton.disabled = true;
 splitButton.disabled = true;
 void api.projects().then(items => {
   projects.push(...items);
   for (const project of items) histories.set(project.path, project.history ?? []);
+  renderPanes();
   renderTree();
   addButton.disabled = false;
   splitButton.disabled = false;
 }).catch(error => {
+  renderPanes();
   showError(error);
 });
 

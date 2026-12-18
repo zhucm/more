@@ -167,6 +167,9 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
     ]), 1000));
   }
   if (channel === 'terminal:start') started.push(args[1]);
+  if (stage === 'create' && channel === 'agent:available') {
+    return handler(...args).filter(agent => agent !== 'agy');
+  }
   if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
     return kimiUsageRequests++ === 1 ? { agent: 'kimi', fiveHour: 64, monthly: 37 } : { agent: 'kimi' };
   }
@@ -208,6 +211,15 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(await run('document.querySelector("#app-version").textContent.trim()'),
         'v' + require('../package.json').version);
       if (stage === 'scroll') {
+        assert.equal(await run('document.querySelector(".empty-projects-title").textContent'), '我的项目列表');
+        assert.ok(await run(`(() => {
+          const list = document.querySelector('.empty-projects');
+          const surface = list.closest('.surface');
+          list.scrollTop = list.scrollHeight;
+          return list.scrollTop > 0 &&
+            list.getBoundingClientRect().bottom <= surface.getBoundingClientRect().bottom &&
+            surface.scrollHeight === surface.clientHeight;
+        })()`));
         const scrollTop = await run(`(() => {
           const tree = document.querySelector('#tree');
           tree.scrollTop = tree.scrollHeight;
@@ -289,10 +301,25 @@ app.on('browser-window-created', (_event, window) => {
         const records = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'));
         assert.deepEqual(records, [project]);
       }
-      await click('.new-session');
-      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=gemini]")');
-      assert.ok(await run('document.querySelector("#agent-picker button[data-agent=codex]")'));
-      await click('#agent-picker button[data-agent=gemini]');
+      await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
+      assert.ok(await run('!!document.querySelector(".agent-cards button[data-agent=claude]")'));
+      const unavailableCard = '.agent-cards button[data-agent=agy]:disabled';
+      assert.ok(await run(`!!document.querySelector('${unavailableCard} img')`));
+      await click(unavailableCard);
+      assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '');
+      assert.equal(await run('document.querySelector(".empty h2").textContent'), '请选择 Agent 新建会话');
+      assert.ok(await run('document.querySelector(".agent-cards button[data-agent=codex] img")'));
+      const projectRow = '.empty-projects label';
+      assert.deepEqual(await run(`[...document.querySelectorAll('${projectRow} span')].map(span => span.textContent)`),
+        [projectName, join(profile, projectName)]);
+      assert.equal(await run('!!document.querySelector(".empty-projects input:checked")'), false);
+      await click('.agent-cards button[data-agent=gemini]');
+      assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '请先选择项目');
+      assert.ok(await run('!!document.querySelector(".empty-projects.project-selection-warning")'));
+      assert.equal(started.length, 0);
+      await click(projectRow);
+      assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '');
+      await click('.agent-cards button[data-agent=gemini]');
       const shellReady = index => () => shellOutput.get(started[index])?.includes('\x1b]633;A\x07');
       await waitFor(shellReady(0));
       await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-GEMINI'));
