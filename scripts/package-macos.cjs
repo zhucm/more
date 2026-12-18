@@ -14,6 +14,7 @@ const work = path.join(root, 'dist', 'macos-launcher');
 const source = path.join(__dirname, 'launcher-macos.swift');
 const squareIcon = path.join(work, 'square.png');
 const icon = path.join(work, 'icon.png');
+const launcherIcon = path.join(resources, 'More.icns');
 
 function run(command, args) {
   execFileSync(command, args, { stdio: 'inherit' });
@@ -26,7 +27,12 @@ run('/usr/bin/xcrun', [
 ]);
 run('/usr/bin/sips', ['-p', '282', '282', path.join(root, 'src', 'O.png'), '--out', squareIcon]);
 run('/usr/bin/sips', ['-z', '256', '256', squareIcon, '--out', icon]);
-run('/usr/bin/sips', ['-s', 'format', 'icns', icon, '--out', path.join(resources, 'More.icns')]);
+run('/usr/bin/sips', ['-s', 'format', 'icns', icon, '--out', launcherIcon]);
+const appIconName = execFileSync('/usr/libexec/PlistBuddy', [
+  '-c', 'Print :CFBundleIconFile', path.join(app, 'Contents', 'Info.plist'),
+], { encoding: 'utf8' }).trim();
+const appIconFile = appIconName.endsWith('.icns') ? appIconName : `${appIconName}.icns`;
+copyFileSync(launcherIcon, path.join(app, 'Contents', 'Resources', appIconFile));
 for (const image of ['M.png', 'O.png', 'R.png', 'E.png']) {
   copyFileSync(path.join(root, 'src', image), path.join(resources, image));
 }

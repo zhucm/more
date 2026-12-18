@@ -1,6 +1,6 @@
 {
   "name": "more",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "description": "Windows PowerShell and Codex terminal workspace",
   "main": "dist/main.js",
   "private": true,
