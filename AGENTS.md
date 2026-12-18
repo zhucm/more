@@ -2,7 +2,7 @@
 
 ## 项目目标
 
-- `more` 是面向 Windows 的本地终端工作台，主要用于在不同项目中同时运行 PowerShell 和 Codex CLI。
+- `more` 是面向 Windows 和 macOS Intel 的本地终端工作台，主要用于在不同项目中同时运行 PowerShell 或 zsh，以及 Codex CLI。
 - 左侧以「项目 → 终端会话」的树形结构组织会话，右侧显示并操作当前终端。每个项目关联一个绝对工作目录，新终端从该目录启动。
 - 只管理从工作台内新开的终端。外部窗口接管、嵌入和运行中进程迁移不在项目范围内。
 
@@ -12,15 +12,16 @@
 - 空白终端分栏居中显示「请选择 Agent 新建会话」和工作台支持的 Agent 卡片。卡片上方为图标，下方为名称，每行最多五张并自动换行。未检测到对应 CLI 时，卡片的图标和名称置灰，禁用点击。卡片下方列出所有项目的名称和路径，默认不选中任何项目。点击可用卡片时，已选项目则从其目录启动会话，否则提示先选择项目。
 - 项目列表上方显示「我的项目列表」。列表高度受分栏底部限制，项目过多时在列表内部滚动。未选项目时点击可用的 Agent 卡片，在分栏顶部短暂显示红色提示，并闪动项目列表的红色边框。
 
-- 每个终端拥有独立的 PowerShell 进程。切换会话时保持进程、当前目录和交互状态，后台任务继续运行。
+- 每个终端拥有独立的 PowerShell（Windows）或登录 zsh（macOS Intel）进程。切换会话时保持进程、当前目录和交互状态，后台任务继续运行。
 - 工作区可左右并排显示两个不同的终端会话。拖动中间分隔条可调整两栏宽度。点击分栏选定操作目标，再从项目树切换该栏的会话。收起分屏时保留各终端进程。
 - 启动时只加载并折叠项目树，从统一项目配置读取 Codex 和 Kimi 的历史会话。展开项目后刷新并按 Agent 类型恢复对应会话。Codex 确认恢复后，项目树隐藏对应入口，用户通过已打开的终端会话继续。点击「新建会话」时，下拉菜单列出工作台支持且本机可用的 Agent CLI，选择后从项目目录启动。最新新建的会话显示在该项目会话列表最上方。终端输出与进程状态不写入配置。
-- 终端树读取 OSC 7501 状态。Codex 空闲时显示就绪，阻塞时显示等待。Kimi CLI 等 pi-tui 程序只在终端应答 OSC 7501 能力查询后上报状态，同样映射为就绪、执行中、等待等状态。会话行外框包住名称和状态，使用对应状态颜色，执行中显示动态虚线，其余状态显示实线。PowerShell 提示符显示就绪，普通命令运行期间显示执行中。Codex 命令返回 PowerShell 提示符时使用命令状态回退完成状态更新。移除项目只清除本工具的项目记录，并在确认后关闭属于该项目的终端。
+- 终端树读取 OSC 7501 状态。Codex 空闲时显示就绪，阻塞时显示等待。Kimi CLI 等 pi-tui 程序只在终端应答 OSC 7501 能力查询后上报状态，同样映射为就绪、执行中、等待等状态。会话行外框包住名称和状态，使用对应状态颜色，执行中显示动态虚线，其余状态显示实线。PowerShell/zsh 提示符显示就绪，普通命令运行期间显示执行中。Codex 命令返回 shell 提示符时使用命令状态回退完成状态更新。移除项目只清除本工具的项目记录，并在确认后关闭属于该项目的终端。
 - Agent CLI 自动命名：Codex 通过终端标题查询会话索引，Kimi CLI 在提交首条 prompt 后把生成的会话标题写入终端标题，工作台按标题匹配 `~/.kimi-code` 会话存储并采用完整标题重命名会话。手动重命名的优先级高于自动标题。
 - 终端应支持常规键盘交互、中文输入、复制粘贴、窗口缩放和 `Ctrl+C`。Codex CLI 的审批与交互走终端原有流程。
+- 终端启动失败时在该分栏显示原因和「重试」按钮。重试使用原项目、Agent 和历史会话 ID，并保留会话在项目树中的位置。
 - 关闭会话与切换会话是独立操作。关闭运行中的会话前，确认框用亮绿色标题显示会话名称，并提示该操作可能终止正在运行的任务。
 - Codex 对话使用官方 `codex resume` 命令接续，Kimi 对话使用 `kimi --session <id>` 接续。对话接续与工作台内的终端进程生命周期分别处理。
-- 识别到 Agent CLI 运行时，在项目树和分栏标题的会话名称前显示对应图标。返回 PowerShell 提示符时移除图标。左侧底部状态栏显示当前 Agent 余量：Codex 为 5 小时和每周，Kimi 为 5 小时和每月；Kimi 使用 `/coding/v1/usages`，只读取现有凭据，不主动刷新 OAuth token。
+- 识别到 Agent CLI 运行时，在项目树和分栏标题的会话名称前显示对应图标。返回 shell 提示符时移除图标。左侧底部状态栏显示当前 Agent 余量：Codex 为 5 小时和每周，Kimi 为 5 小时和每月；Kimi 使用 `/coding/v1/usages`，只读取现有凭据，不主动刷新 OAuth token。
 
 ## 目录、命名与清理
 
@@ -31,8 +32,9 @@
 
 ## 实施与验证
 
-- 首版采用 Electron、TypeScript、xterm.js 和 node-pty，使用 Windows ConPTY 启动本地 PowerShell。主进程、预加载桥接和界面源码均放在 `src/`。
-- 使用 `npm run dev` 启动桌面开发版，`npm run build` 检查类型并构建，`npm test` 验证本机终端行为，`npm run test:desktop` 验证桌面分屏与会话操作，`npm run package` 生成免安装版。构建与打包输出分别放在 `dist/` 和 `release/`。
-- 重新打包时递增版本号，直接生成 `release/more-<version>.exe`。打包前不检查进程占用，文件名不加日期。
-- 首版在 Windows 上验证多个项目从各自目录启动 PowerShell，至少三个会话同时运行 Codex CLI 时可反复切换，后台任务持续运行。
+- 应用采用 Electron、TypeScript、xterm.js 和 node-pty；Windows 使用 ConPTY 启动本地 PowerShell，macOS Intel 使用登录 zsh。主进程、预加载桥接和界面源码均放在 `src/`。
+- 使用 `npm run dev` 启动桌面开发版，`npm run build` 检查类型并构建，`npm test` 验证本机终端行为，`npm run test:desktop` 验证桌面分屏与会话操作。`npm run package` 仅在 Windows 上生成 x64 免安装版。构建与打包输出分别放在 `dist/` 和 `release/`。
+- 重新打包时递增版本号。Windows 生成 `release/more-<version>.exe` 和 `release/core-<version>.zip`。macOS Intel 使用 `npm run package:mac`，生成带项目图标和解压进度窗口的 `release/more-<version>-mac-x64.app` 和 `release/core-<version>-mac-x64.zip`。打包前不检查进程占用，文件名不加日期。
+- Windows 和 macOS 的启动窗口均以 M、O、R、E 四张图片组成 Logo。首次启动显示实际解压进度，缓存启动沿用同一布局并快速显示模拟进度。
+- Windows 验证多个项目从各自目录启动 PowerShell；macOS Intel 验证多个项目从各自目录启动登录 zsh。至少三个会话同时运行 Codex CLI 时可反复切换，后台任务持续运行。
 - 验证中文输入、审批交互、`Ctrl+C`、窗口缩放，以及关闭一个会话时其余会话仍可操作。中文输入法和 Codex 审批使用本机交互验收。

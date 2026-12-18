@@ -152,6 +152,7 @@ dialog.showErrorBox = (title, message) => {
   app.exit(1);
 };
 const started = [];
+let failedStart;
 let clipboardRequests = 0;
 let kimiUsageRequests = 0;
 const handle = ipcMain.handle.bind(ipcMain);
@@ -166,7 +167,15 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
       { id: 'scroll-history', name: 'Loaded history', agent: 'codex' },
     ]), 1000));
   }
-  if (channel === 'terminal:start') started.push(args[1]);
+  if (channel === 'terminal:start') {
+    const launch = [args[1], args[2], args[5], args[6]];
+    if (!failedStart) {
+      failedStart = launch;
+      throw new Error('测试启动失败');
+    }
+    if (!started.length) assert.deepEqual(launch, failedStart);
+    started.push(args[1]);
+  }
   if (stage === 'create' && channel === 'agent:available') {
     return handler(...args).filter(agent => agent !== 'agy');
   }
@@ -205,6 +214,14 @@ app.on('browser-window-created', (_event, window) => {
       }
       const state = await run('({ notice: document.querySelector("#notice").textContent, rows: [...document.querySelectorAll(".xterm-rows")].map(rows => rows.textContent) })');
       throw new Error(`Timed out: ${condition}. ${JSON.stringify(state)}`);
+    };
+    const retryFailedSession = async () => {
+      await waitFor('document.querySelector(".session-start-failure [role=alert]")?.textContent.includes("测试启动失败")');
+      assert.equal(await run('document.querySelector(".session-status").dataset.status'), 'error');
+      assert.equal(await run('document.querySelector(".session-start-failure button").textContent'), '重试');
+      await click('.session-start-failure button');
+      await waitFor('!document.querySelector(".session-start-failure")');
+      assert.equal(await run('document.querySelectorAll(".session-entry").length'), 1);
     };
     try {
       await waitFor('!document.querySelector("#add").disabled');
@@ -247,6 +264,7 @@ app.on('browser-window-created', (_event, window) => {
         await click('summary');
         await waitFor('document.querySelectorAll(".resume-session").length === 2');
         await run(`[...document.querySelectorAll('.resume-session')].find(item => item.textContent.startsWith('Fix clipboard input')).click()`);
+        await retryFailedSession();
         await waitFor('document.querySelector(".xterm-rows")?.textContent.replace(/\\s/g, " ").includes("RESUMED current-id")');
         await waitFor('document.querySelector(".session-name img[data-agent=codex]")?.naturalWidth > 0');
         assert.equal(await run('document.querySelector(".session-name").textContent'), 'Fix clipboard input');
@@ -320,6 +338,7 @@ app.on('browser-window-created', (_event, window) => {
       await click(projectRow);
       assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '');
       await click('.agent-cards button[data-agent=gemini]');
+      await retryFailedSession();
       const shellReady = index => () => shellOutput.get(started[index])?.includes('\x1b]633;A\x07');
       await waitFor(shellReady(0));
       await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-GEMINI'));

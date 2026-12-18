@@ -1,6 +1,6 @@
 {
   "name": "more",
-  "version": "0.1.32",
+  "version": "0.1.36",
   "description": "Windows PowerShell and Codex terminal workspace",
   "main": "dist/main.js",
   "private": true,
@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && node scripts/build.cjs",
     "test": "npm run build && node --test --test-force-exit tests/terminal.test.cjs",
     "test:desktop": "npm run build && node tests/desktop.cjs",
-    "package": "npm run build && electron-builder --dir --win --x64 --config.electronDist=node_modules/electron/dist && node scripts/package-windows.cjs"
+    "package": "npm run build && electron-builder --dir --win --x64 --config.electronDist=node_modules/electron/dist && node scripts/package-windows.cjs",
+    "package:mac": "npm run build && electron-builder --dir --mac --x64 --config.electronDist=node_modules/electron/dist --config.mac.identity=null --publish never && node scripts/package-macos.cjs"
   },
   "dependencies": {
     "node-pty": "^1.1.0"
@@ -41,10 +42,12 @@
       "dist/*.css",
       "dist/*.png",
       "dist/agent-icons/**",
+      "dist/zsh-init/.{zshenv,zprofile,zshrc,zlogin}",
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/node-pty/**/*"
+      "node_modules/node-pty/**/*",
+      "dist/zsh-init/.{zshenv,zprofile,zshrc,zlogin}"
     ],
     "npmRebuild": false,
     "win": {

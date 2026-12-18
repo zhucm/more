@@ -227,6 +227,12 @@ details[open] > summary .project-status-indicators { display: none; }
 .sessions button[data-unread=true] { color: var(--accent); }
 .surface { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .terminal-host { position: absolute; inset: 8px; }
+.session-start-failure {
+  position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; padding: 16px; overflow: auto;
+  background: #111419; text-align: center;
+}
+.session-start-failure p { margin: 0; overflow-wrap: anywhere; }
 .empty {
   height: 100%;
   display: flex;

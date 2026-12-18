@@ -42,13 +42,6 @@ internal static class Launcher
                 bool cached = File.Exists(marker) && File.Exists(executable);
 
                 string archive = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "core-" + Version + ".zip");
-                if (!cached && !File.Exists(archive))
-                {
-                    MessageBox.Show("未找到核心文件 core-" + Version + ".zip。请将它与 MORE 启动器放在同一目录。",
-                        "MORE", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new SplashWindow(archive, executable, marker, cached));
@@ -78,8 +71,8 @@ internal static class Launcher
         private readonly bool cached;
         private readonly Label status;
         private readonly Label percentage;
-        private readonly ProgressBar progress;
-        private readonly Label slogan;
+        private static readonly Rectangle ProgressBounds = new Rectangle(38, 171, 364, 12);
+        private int progressValue;
 
         internal SplashWindow(string archive, string executable, string marker, bool hasCachedCore)
         {
@@ -98,14 +91,17 @@ internal static class Launcher
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             DoubleBuffered = true;
 
-            var logo = new PictureBox
+            string[] letters = { "M", "O", "R", "E" };
+            for (int index = 0; index < letters.Length; index++)
             {
-                Location = new Point(34, 28),
-                Size = new Size(372, 82),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                Image = LoadLogo()
-            };
-            Controls.Add(logo);
+                Controls.Add(new PictureBox
+                {
+                    Location = new Point(76 + index * 72, 36),
+                    Size = new Size(72, 66),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Image = LoadLogo(letters[index])
+                });
+            }
 
             status = new Label
             {
@@ -117,16 +113,6 @@ internal static class Launcher
                 ForeColor = Color.FromArgb(161, 173, 188)
             };
             Controls.Add(status);
-
-            progress = new ProgressBar
-            {
-                Location = new Point(38, 171),
-                Size = new Size(364, 12),
-                Minimum = 0,
-                Maximum = 100,
-                Style = ProgressBarStyle.Continuous
-            };
-            Controls.Add(progress);
 
             percentage = new Label
             {
@@ -140,19 +126,6 @@ internal static class Launcher
             };
             Controls.Add(percentage);
 
-            slogan = new Label
-            {
-                AutoSize = false,
-                Location = new Point(38, 164),
-                Size = new Size(364, 34),
-                Text = "More to build",
-                TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Segoe UI", 13, FontStyle.Bold),
-                ForeColor = Color.FromArgb(161, 173, 188),
-                Visible = false
-            };
-            Controls.Add(slogan);
-
             Shown += OnShown;
         }
 
@@ -160,15 +133,33 @@ internal static class Launcher
         {
             if (!cached)
             {
+                if (!File.Exists(archivePath))
+                {
+                    MessageBox.Show(this, "请将 " + Path.GetFileName(archivePath) + " 与启动器放在同一目录。",
+                        "MORE 启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    Close();
+                    return;
+                }
                 ThreadPool.QueueUserWorkItem(ExtractCore);
                 return;
             }
 
-            status.Visible = false;
-            progress.Visible = false;
-            percentage.Visible = false;
-            slogan.Visible = true;
-            var timer = new System.Windows.Forms.Timer { Interval = 800 };
+            status.Text = "正在启动工作台…";
+            var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += delegate
+            {
+                UpdateProgress(progressValue + 10);
+                if (progressValue < 100) return;
+                timer.Stop();
+                timer.Dispose();
+                ScheduleLaunch(150);
+            };
+            timer.Start();
+        }
+
+        private void ScheduleLaunch(int delay)
+        {
+            var timer = new System.Windows.Forms.Timer { Interval = delay };
             timer.Tick += delegate
             {
                 timer.Stop();
@@ -176,13 +167,12 @@ internal static class Launcher
                 try
                 {
                     StartApplication(executablePath);
-                    Close();
                 }
                 catch
                 {
                     MessageBox.Show(this, "MORE 启动失败。", "MORE", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    Close();
                 }
+                Close();
             };
             timer.Start();
         }
@@ -190,15 +180,22 @@ internal static class Launcher
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (var border = new Pen(Color.FromArgb(42, 48, 57)))
+            var borderColor = Color.FromArgb(42, 48, 57);
+            using (var border = new Pen(borderColor))
                 e.Graphics.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            using (var track = new SolidBrush(borderColor))
+                e.Graphics.FillRectangle(track, ProgressBounds);
             using (var accent = new SolidBrush(Color.FromArgb(53, 224, 111)))
+            {
                 e.Graphics.FillRectangle(accent, 0, 0, ClientSize.Width, 3);
+                e.Graphics.FillRectangle(accent, ProgressBounds.X, ProgressBounds.Y,
+                    ProgressBounds.Width * progressValue / 100, ProgressBounds.Height);
+            }
         }
 
-        private static Image LoadLogo()
+        private static Image LoadLogo(string letter)
         {
-            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("launcher-logo.png"))
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(letter + ".png"))
             using (var source = Image.FromStream(stream))
                 return new Bitmap(source);
         }
@@ -243,7 +240,7 @@ internal static class Launcher
                                 copiedBytes += read;
                                 if (totalBytes > 0)
                                 {
-                                    int value = (int)(copiedBytes * 100 / totalBytes);
+                                    int value = Math.Min(99, (int)(copiedBytes * 100 / totalBytes));
                                     if (value != lastProgress)
                                     {
                                         lastProgress = value;
@@ -258,11 +255,9 @@ internal static class Launcher
                 File.WriteAllText(markerPath, Version);
                 BeginInvoke(new Action(delegate
                 {
-                    status.Text = "正在启动…";
-                    progress.Value = 100;
-                    percentage.Text = "100%";
-                    StartApplication(executablePath);
-                    Close();
+                    status.Text = "解压完成，正在启动…";
+                    UpdateProgress(100);
+                    ScheduleLaunch(200);
                 }));
             }
             catch
@@ -278,11 +273,14 @@ internal static class Launcher
 
         private void ReportProgress(int value)
         {
-            BeginInvoke(new Action(delegate
-            {
-                progress.Value = Math.Max(progress.Minimum, Math.Min(progress.Maximum, value));
-                percentage.Text = value + "%";
-            }));
+            BeginInvoke(new Action(delegate { UpdateProgress(value); }));
+        }
+
+        private void UpdateProgress(int value)
+        {
+            progressValue = value;
+            percentage.Text = value + "%";
+            Invalidate(ProgressBounds);
         }
     }
 }

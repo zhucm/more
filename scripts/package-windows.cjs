@@ -52,7 +52,8 @@ async function main() {
   run(csc, [
     '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+',
     `/win32icon:${path.join(root, 'src', 'O.ico')}`,
-    `/resource:${path.join(root, 'src', 'logo.png')},launcher-logo.png`,
+    ...['M.png', 'O.png', 'R.png', 'E.png'].map(image =>
+      `/resource:${path.join(root, 'src', image)},${image}`),
     `/reference:${path.join(framework, 'System.Windows.Forms.dll')}`,
     `/reference:${path.join(framework, 'System.Drawing.dll')}`,
     `/reference:${path.join(framework, 'System.IO.Compression.dll')}`,

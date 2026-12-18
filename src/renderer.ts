@@ -725,19 +725,41 @@ async function openSession(id: string, agent: Agent) {
     }
     return true;
   });
-  try {
-    await api.start(id, project.path, terminal.cols, terminal.rows, session.resumedId, agent);
+  async function launch() {
+    try {
+      await api.start(id, project.path, terminal.cols, terminal.rows, session.resumedId, agent);
+    } catch (error) {
+      if (!sessions.has(id)) return;
+      session.exited = true;
+      session.status = 'error';
+      if (session.resumedId) resuming.delete(session.project.path);
+      const failure = document.createElement('div');
+      failure.className = 'session-start-failure';
+      const message = document.createElement('p');
+      message.setAttribute('role', 'alert');
+      message.textContent = '终端启动失败。' + (error instanceof Error ? error.message : String(error));
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '重试';
+      retry.onclick = () => {
+        if (!failure.isConnected || !sessions.has(id)) return;
+        failure.remove();
+        session.exited = false;
+        session.status = 'ready';
+        renderTree();
+        terminal.focus();
+        void launch();
+      };
+      failure.append(message, retry);
+      host.append(failure);
+      if (host.contains(document.activeElement)) retry.focus();
+      renderTree();
+      return;
+    }
     session.started = true;
-    if (!session.exited) api.resize(id, terminal.cols, terminal.rows);
-  } catch (error) {
-    if (!sessions.has(id)) return;
-    session.exited = true;
-    session.status = 'complete';
-    if (session.resumedId) resuming.delete(session.project.path);
-    terminal.writeln('终端启动失败。');
-    showError(error);
-    renderTree();
+    if (sessions.has(id) && !session.exited) api.resize(id, terminal.cols, terminal.rows);
   }
+  await launch();
 }
 
 async function chooseAgent(project: Project, trigger: HTMLButtonElement) {
