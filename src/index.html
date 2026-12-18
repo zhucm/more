@@ -3,36 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
-  <title>more</title>
+  <title>More to build</title>
   <link rel="stylesheet" href="./xterm.css">
   <link rel="stylesheet" href="./style.css">
   <script defer src="./renderer.js"></script>
 </head>
 <body>
   <aside>
-    <header class="brand">more<button id="add" type="button">＋ 项目</button></header>
+    <header class="brand"><div class="brand-identity"><div class="brand-logo-row"><span class="brand-name" aria-label="MORE"><span><img src="./M.png" alt=""></span><span><img class="brand-orbit" src="./O.png" alt=""></span><span><img src="./R.png" alt=""></span><span><img src="./E.png" alt=""></span></span><small id="app-version"></small></div><div class="brand-meta"><span class="brand-label">More to build</span><button id="add" type="button" aria-label="添加项目" title="添加项目"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 5.5h7l2 2H20a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5h-16A1.5 1.5 0 0 1 2.5 19V7a1.5 1.5 0 0 1 1-1.5Z"/><path d="M12 12v6m-3-3h6"/></svg></button><button id="split" type="button" aria-label="左右分屏" title="左右分屏" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="1.5"/><path d="M12 4v16"/></svg></button></div></div></header>
     <nav id="tree" aria-label="项目与终端"></nav>
+    <footer id="usage-status" aria-label="Codex 余量">
+      <img id="usage-agent-icon" class="agent-icon" alt="" hidden>
+      <div id="usage-values" hidden>
+        <span class="usage-meter" data-window="fiveHour"><span class="usage-label">5h</span><span class="usage-track" role="progressbar" aria-label="5h 剩余量" aria-valuemin="0" aria-valuemax="100"><span class="usage-fill"></span></span><span class="usage-percent">不可用</span></span>
+        <span class="usage-separator" aria-hidden="true">|</span>
+        <span class="usage-meter" data-window="weekly"><span class="usage-label">Weekly</span><span class="usage-track" role="progressbar" aria-label="Weekly 剩余量" aria-valuemin="0" aria-valuemax="100"><span class="usage-fill"></span></span><span class="usage-percent">不可用</span></span>
+      </div>
+    </footer>
   </aside>
+  <div id="sidebar-divider" role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical"
+       aria-valuemin="175" aria-valuemax="300" aria-valuenow="300" tabindex="0"></div>
   <main>
     <header class="toolbar">
       <div id="notice" role="status"></div>
-      <button id="split" type="button" aria-pressed="false">左右分屏</button>
     </header>
     <div id="workspace">
       <section class="pane" aria-label="左侧终端">
-        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button">重命名</button><button class="close" type="button">关闭</button></header>
+        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button" aria-label="重命名" title="重命名"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5Z"/><path d="m14.8 5.7 3.5 3.5"/></svg></button><button class="close" type="button" aria-label="退出会话" title="退出会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M14 8l4 4-4 4m4-4H9"/></svg></button></header>
         <div class="surface"></div>
       </section>
       <div id="split-divider" role="separator" aria-label="调整分屏宽度" aria-orientation="vertical"
            aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" tabindex="0" hidden></div>
       <section class="pane" aria-label="右侧终端" hidden>
-        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button">重命名</button><button class="close" type="button">关闭</button></header>
+        <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button" aria-label="重命名" title="重命名"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5Z"/><path d="m14.8 5.7 3.5 3.5"/></svg></button><button class="close" type="button" aria-label="退出会话" title="退出会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M14 8l4 4-4 4m4-4H9"/></svg></button></header>
         <div class="surface"></div>
       </section>
     </div>
   </main>
-  <dialog id="confirm">
+  <div id="agent-picker" popover aria-label="可用的 Agent CLI"></div>
+  <dialog id="confirm" aria-labelledby="close-session-title">
     <form method="dialog">
+      <h2 id="close-session-title"></h2>
       <p>关闭终端可能终止正在运行的任务。</p>
       <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="close">关闭终端</button></div>
     </form>
@@ -48,6 +59,12 @@
       <p>从 more 移除该项目？</p>
       <p class="dialog-note">项目目录和 Codex 会话历史会保留。该项目正在运行的终端会关闭。</p>
       <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="remove">移除项目</button></div>
+    </form>
+  </dialog>
+  <dialog id="quit-confirm">
+    <form method="dialog">
+      <p id="quit-message" class="dialog-note"></p>
+      <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="quit">退出 MORE</button></div>
     </form>
   </dialog>
 </body>

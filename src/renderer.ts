@@ -1,27 +1,47 @@
-import { Terminal } from '@xterm/xterm';
+﻿import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import type { Bridge, Project } from './bridge';
+import type { Bridge, CodexRateLimits, Project } from './bridge';
 import { agents, knownAgent, type Agent } from './agents';
 
+declare const MORE_VERSION: string;
+
+document.querySelector<HTMLElement>('#app-version')!.textContent = `v${MORE_VERSION}`;
+
 const api = (window as Window & { pstation?: Bridge }).pstation!;
+const appStylesheet = document.querySelector<HTMLLinkElement>('link[href="./style.css"]')!;
+api.onStylesChanged(() => { appStylesheet.href = `./style.css?${Date.now()}`; });
+const mac = api.platform === 'darwin';
 const tree = document.querySelector<HTMLElement>('#tree')!;
+const usageValues = document.querySelector<HTMLElement>('#usage-values')!;
+const usageAgentIcon = document.querySelector<HTMLImageElement>('#usage-agent-icon')!;
 const notice = document.querySelector<HTMLElement>('#notice')!;
+const agentPicker = document.querySelector<HTMLElement>('#agent-picker')!;
 const splitButton = document.querySelector<HTMLButtonElement>('#split')!;
 const addButton = document.querySelector<HTMLButtonElement>('#add')!;
 const confirmation = document.querySelector<HTMLDialogElement>('#confirm')!;
+const closeSessionTitle = document.querySelector<HTMLHeadingElement>('#close-session-title')!;
 const renameDialog = document.querySelector<HTMLDialogElement>('#rename')!;
 const removeProjectDialog = document.querySelector<HTMLDialogElement>('#remove-project-dialog')!;
+const quitDialog = document.querySelector<HTMLDialogElement>('#quit-confirm')!;
 const workspace = document.querySelector<HTMLElement>('#workspace')!;
 const splitDivider = document.querySelector<HTMLElement>('#split-divider')!;
+const sidebarDivider = document.querySelector<HTMLElement>('#sidebar-divider')!;
 const panes = Array.from(document.querySelectorAll<HTMLElement>('.pane'));
 const assignments: [string | undefined, string | undefined] = [undefined, undefined];
 const projects: Project[] = [];
 const expanded = new Set<string>();
 const resuming = new Set<string>();
+const histories = new Map<string, import('./bridge').CodexSession[]>();
+const expandedHistories = new Set<string>();
+const loadingHistory = new Set<string>();
 const statusLabels = { ready: '就绪', running: '执行中', waiting: '等待', complete: '完成', error: '失败' };
-const sessions = new Map<string, {
+type Session = {
   project: Project;
   name: string;
+  threadId?: string;
+  manualName?: string;
+  nameCustomized?: boolean;
+  scrollTop?: number;
   terminal: Terminal;
   fit: FitAddon;
   host: HTMLDivElement;
@@ -33,12 +53,19 @@ const sessions = new Map<string, {
   runningCodex: boolean;
   hasCodexStatus: boolean;
   resumedId?: string;
+  resumeAgent?: Agent;
   resumeConfirmed?: boolean;
-}>();
+};
+const sessions = new Map<string, Session>();
 let activePane = 0;
+let usageAgent: Agent | undefined;
+let usageRequest = 0;
+const usageCache = new Map<Agent, CodexRateLimits>();
 let split = false;
 let leftPaneShare = 50;
 let dividerGrabOffset = 0;
+let sidebarGrabOffset = 0;
+let sidebarWidth = 300;
 let nextSession = 1;
 
 function showError(error: unknown) {
@@ -52,9 +79,32 @@ async function refreshProject(project: Project) {
   return project.lastSession;
 }
 
+function saveAlias(project: Project, thread: string, name: string) {
+  project.aliases = { ...project.aliases, [thread]: name };
+  void api.saveAlias(project.path, thread, name).catch(showError);
+}
+
+function recordHistory(project: Project, session: import('./bridge').CodexSession) {
+  project.history = [session, ...(project.history ?? []).filter(item =>
+    item.id !== session.id || (item.agent ?? 'codex') !== (session.agent ?? 'codex'))]
+    .sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0));
+  histories.set(project.path, project.history);
+}
+
+function fitSession(session: { terminal: Terminal; fit: FitAddon }) {
+  const { terminal } = session;
+  const { baseY, viewportY } = terminal.buffer.active;
+  const linesFromBottom = baseY - viewportY;
+  session.fit.fit();
+  const resizedBuffer = terminal.buffer.active;
+  terminal.scrollToLine(Math.max(0, resizedBuffer.baseY - linesFromBottom));
+}
+
 function fitVisible() {
   for (const [index, id] of assignments.entries()) {
-    if (!panes[index].hidden && id) sessions.get(id)?.fit.fit();
+    if (panes[index].hidden || !id) continue;
+    const session = sessions.get(id);
+    if (session) fitSession(session);
   }
 }
 
@@ -64,6 +114,28 @@ function resizeSplit(share: number) {
   workspace.style.setProperty('--right-pane', (100 - leftPaneShare) + 'fr');
   splitDivider.setAttribute('aria-valuenow', String(Math.round(leftPaneShare)));
 }
+
+function resizeSidebar(width: number) {
+  sidebarWidth = Math.max(175, Math.min(300, width));
+  document.body.style.setProperty('--sidebar-width', sidebarWidth + 'px');
+  sidebarDivider.setAttribute('aria-valuenow', String(Math.round(sidebarWidth)));
+}
+
+sidebarDivider.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  sidebarGrabOffset = event.clientX - sidebarDivider.getBoundingClientRect().left;
+  sidebarDivider.setPointerCapture(event.pointerId);
+  event.preventDefault();
+};
+sidebarDivider.onpointermove = event => {
+  if (!sidebarDivider.hasPointerCapture(event.pointerId)) return;
+  resizeSidebar(event.clientX - sidebarGrabOffset);
+};
+sidebarDivider.onkeydown = event => {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  resizeSidebar(sidebarWidth + (event.key === 'ArrowLeft' ? -10 : 10));
+};
 
 splitDivider.onpointerdown = event => {
   if (event.button !== 0 || !event.isPrimary) return;
@@ -93,7 +165,7 @@ function agentIcon(agent: Agent) {
   return element;
 }
 
-function renderPanes(focus = false) {
+function renderPanes(focus = false, refreshUsage = false) {
   splitDivider.hidden = !split;
   panes[1].hidden = !split;
   for (const [index, pane] of panes.entries()) {
@@ -119,28 +191,47 @@ function renderPanes(focus = false) {
       surface.replaceChildren(empty);
     }
   }
+  const activeSession = assignments[activePane];
+  updateUsageAgent(activeSession ? sessions.get(activeSession)?.agent : undefined, refreshUsage);
   fitVisible();
   const id = assignments[activePane];
   if (focus && id) sessions.get(id)?.terminal.focus();
 }
 
 function selectSession(id: string) {
+  const switching = !split && assignments[0] !== id;
+  if (switching && assignments[0]) {
+    const previous = sessions.get(assignments[0]);
+    const viewport = previous?.host.querySelector<HTMLElement>('.xterm-viewport');
+    if (previous && viewport) {
+      previous.scrollTop = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop > 1
+        ? viewport.scrollTop : undefined;
+    }
+  }
   const existing = assignments.indexOf(id);
   if (existing >= 0 && (split || existing === 0)) activePane = existing;
   else {
     if (existing >= 0) assignments[existing] = undefined;
     assignments[activePane] = id;
   }
-  renderPanes(true);
+  renderPanes(true, true);
+  if (switching) {
+    const session = sessions.get(id);
+    if (session?.scrollTop === undefined) session?.terminal.scrollToBottom();
+    // Reattaching a terminal can reset the native scrollbar while its buffer is already at the bottom.
+    const viewport = session?.host.querySelector<HTMLElement>('.xterm-viewport');
+    if (viewport) viewport.scrollTop = session?.scrollTop ?? viewport.scrollHeight;
+  }
   renderTree();
 }
 
 function renderTree() {
-  tree.replaceChildren();
+  const scrollTop = tree.scrollTop;
+  const content = document.createDocumentFragment();
   if (!projects.length) {
     const empty = document.createElement('p');
     empty.textContent = '先添加一个项目目录';
-    tree.append(empty);
+    content.append(empty);
   }
   for (const project of projects) {
     const group = document.createElement('details');
@@ -149,14 +240,62 @@ function renderTree() {
       if (!group.isConnected) return;
       if (group.open && !expanded.has(project.path)) {
         expanded.add(project.path);
-        void refreshProject(project).catch(showError);
+        loadingHistory.add(project.path);
+        renderTree();
+        void api.history(project.path).then(history => {
+          history.sort((a, b) => Date.parse(b.updatedAt ?? '') - Date.parse(a.updatedAt ?? ''));
+          project.history = history;
+          histories.set(project.path, history);
+        }).catch(showError).finally(() => {
+          loadingHistory.delete(project.path);
+          renderTree();
+        });
       } else if (!group.open) {
         expanded.delete(project.path);
       }
     };
     const title = document.createElement('summary');
-    title.textContent = project.name;
     title.title = project.path;
+    const projectName = document.createElement('span');
+    projectName.className = 'project-name';
+    projectName.textContent = project.name;
+    const projectStatuses = new Set([...sessions.values()]
+      .filter(session => session.project.path === project.path)
+      .map(session => session.status));
+    const statusIndicators = document.createElement('span');
+    statusIndicators.className = 'project-status-indicators';
+    const indicatorStatuses = ['ready', 'running', 'waiting', 'complete', 'error'] as const;
+    const presentStatuses = indicatorStatuses.filter(status => projectStatuses.has(status));
+    statusIndicators.hidden = presentStatuses.length === 0;
+    statusIndicators.title = presentStatuses.map(status => statusLabels[status]).join('、');
+    statusIndicators.setAttribute('aria-label', statusIndicators.title);
+    for (const status of presentStatuses) {
+      const dot = document.createElement('span');
+      dot.className = 'project-status-dot';
+      dot.dataset.status = status;
+      dot.title = statusLabels[status];
+      statusIndicators.append(dot);
+    }
+    title.append(projectName, statusIndicators);
+    const projectLocation = document.createElement('div');
+    projectLocation.className = 'project-location';
+    const projectPath = document.createElement('span');
+    projectPath.className = 'project-path';
+    projectPath.textContent = project.path;
+    projectPath.title = project.path;
+    const openFolder = document.createElement('button');
+    openFolder.className = 'open-project-folder';
+    openFolder.type = 'button';
+    openFolder.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M20 4l-9 9M18 13v6H4V5h6"/></svg>';
+    openFolder.title = mac ? '在访达中打开' : '在资源管理器中打开';
+    openFolder.setAttribute('aria-label', `${openFolder.title}：${project.path}`);
+    openFolder.onclick = event => {
+      event.stopPropagation();
+      void api.openProject(project.path).then(error => {
+        if (error) showError(error);
+      }).catch(showError);
+    };
+    projectLocation.append(projectPath, openFolder);
     const remove = document.createElement('button');
     remove.className = 'remove-project';
     remove.type = 'button';
@@ -164,25 +303,31 @@ function renderTree() {
     remove.title = '移除项目';
     remove.setAttribute('aria-label', `移除项目 ${project.name}`);
     remove.onclick = () => void confirmRemoveProject(project);
+    const create = document.createElement('button');
+    create.className = 'new-session';
+    create.type = 'button';
+    create.textContent = '+';
+    create.title = '新建会话';
+    create.setAttribute('aria-label', `为项目 ${project.name} 新建会话`);
+    create.setAttribute('aria-controls', agentPicker.id);
+    create.onclick = () => void chooseAgent(project, create).catch(showError);
     const items = document.createElement('div');
     items.className = 'sessions';
-    if (project.lastSession && ![...sessions.values()].some(session =>
-      session.project === project && session.resumedId === project.lastSession?.id &&
-      session.resumeConfirmed && session.runningCodex && !session.exited)) {
-      const resume = document.createElement('button');
-      resume.className = 'resume-session';
-      resume.textContent = '上次会话';
-      resume.disabled = resuming.has(project.path);
-      resume.onclick = () => void resumeSession(project);
-      items.append(resume);
+    if (loadingHistory.has(project.path)) {
+      const loading = document.createElement('span');
+      loading.textContent = '正在加载历史会话…';
+      items.append(loading);
     }
-    for (const [id, session] of sessions) {
-      if (session.project.path !== project.path) continue;
+    const projectSessions = [...sessions].filter(([, session]) => session.project.path === project.path);
+    function sessionButton(id: string, session: Session) {
       const button = document.createElement('button');
       button.className = 'session-entry';
       const label = document.createElement('span');
       label.className = 'session-name';
       label.textContent = session.name + (session.exited ? '（已退出）' : '');
+      label.title = label.textContent;
+      button.title = label.textContent;
+      button.dataset.visible = String(assignments.includes(id));
       if (session.agent) label.prepend(agentIcon(session.agent));
       if (session.unread) {
         button.dataset.unread = 'true';
@@ -194,21 +339,87 @@ function renderTree() {
       button.append(label, status);
       button.setAttribute('aria-current', String(assignments[activePane] === id));
       button.onclick = () => selectSession(id);
-      items.append(button);
+      return button;
     }
-    const create = document.createElement('button');
-    create.className = 'new-terminal';
-    create.textContent = '＋ 新建终端';
-    create.onclick = () => void startSession(project);
-    items.append(create);
-    group.append(title, remove, items);
-    tree.append(group);
+    const liveNewThreadIds = new Set(projectSessions
+      .filter(([, session]) => !session.resumedId && !session.exited)
+      .map(([, session]) => session.threadId));
+    const projectHistory = (histories.get(project.path) ?? []).filter(history => !liveNewThreadIds.has(history.id));
+    const visibleHistory = expandedHistories.has(project.path) ? projectHistory : projectHistory.slice(0, 10);
+    for (const history of visibleHistory) {
+      const restored = projectSessions.find(([, session]) => session.resumedId === history.id &&
+        session.resumeAgent === (history.agent ?? 'codex'));
+      if (restored) {
+        items.append(sessionButton(...restored));
+        continue;
+      }
+      const resume = document.createElement('button');
+      resume.className = 'resume-session';
+      const name = document.createElement('span');
+      name.className = 'history-name';
+      const historyName = project.aliases?.[history.id] ?? history.name ?? agents[history.agent ?? 'codex'].name;
+      name.title = historyName;
+      resume.title = historyName;
+      name.append(agentIcon(history.agent ?? 'codex'), document.createTextNode(historyName));
+      const time = document.createElement('time');
+      time.className = 'history-time';
+      const updatedAt = history.updatedAt ? new Date(history.updatedAt) : undefined;
+      if (updatedAt && !Number.isNaN(updatedAt.getTime())) {
+        time.dateTime = updatedAt.toISOString();
+        const today = new Date();
+        time.textContent = updatedAt.toDateString() === today.toDateString()
+          ? `今天 ${updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          : updatedAt.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      }
+      resume.append(name, time);
+      resume.onclick = () => void resumeHistory(project, history);
+      items.append(resume);
+    }
+    if (projectHistory.length > 10) {
+      const more = document.createElement('button');
+      more.className = 'more-history';
+      more.type = 'button';
+      more.textContent = expandedHistories.has(project.path) ? '收起会话' : '更多会话';
+      more.setAttribute('aria-expanded', String(expandedHistories.has(project.path)));
+      more.onclick = () => {
+        if (expandedHistories.has(project.path)) expandedHistories.delete(project.path);
+        else expandedHistories.add(project.path);
+        renderTree();
+      };
+      items.append(more);
+    }
+    const visibleHistoryIds = new Set(visibleHistory.map(history => history.id));
+    for (const [id, session] of projectSessions) {
+      if (session.resumedId && visibleHistoryIds.has(session.resumedId)) continue;
+      const button = sessionButton(id, session);
+      if (session.resumedId) items.append(button);
+      else items.prepend(button);
+    }
+    group.append(title, projectLocation, create, remove, items);
+    content.append(group);
   }
+  tree.replaceChildren(content);
+  tree.scrollTop = scrollTop;
+  api.reportRunningTasks([...sessions.values()].filter(session => session.status === 'running' && !session.exited).length);
 }
 
-function createSession(project: Project, id: string, name: string, resumedId?: string) {
+api.onQuitRequested(runningTasks => {
+  if (quitDialog.open) return;
+  const message = runningTasks > 0
+    ? `当前有 ${runningTasks} 个任务正在执行。退出 MORE 会结束所有终端会话并中断这些任务。`
+    : '退出 MORE 会结束所有终端会话。';
+  quitDialog.querySelector<HTMLElement>('#quit-message')!.textContent = message;
+  quitDialog.returnValue = 'cancel';
+  quitDialog.addEventListener('close', () => {
+    if (quitDialog.returnValue === 'quit') void api.quit().catch(showError);
+  }, { once: true });
+  quitDialog.showModal();
+});
+
+function createSession(project: Project, id: string, name: string, resumedId: string | undefined, agent: Agent) {
   const terminal = new Terminal({
-    fontFamily: 'OpenMono, Cascadia Mono, Consolas, monospace', fontSize: 16, scrollback: 5000,
+    fontFamily: mac ? 'Menlo, Monaco, monospace' : 'OpenMono, Cascadia Mono, Consolas, monospace',
+    fontSize: 16, scrollback: 5000,
     cursorBlink: true, theme: { background: '#111419', foreground: '#e4e9f0' },
   });
   const fit = new FitAddon();
@@ -218,25 +429,117 @@ function createSession(project: Project, id: string, name: string, resumedId?: s
   sessions.set(id, {
     project, name, terminal, fit, host, started: false, exited: false, unread: false,
     status: 'ready', runningCodex: false, hasCodexStatus: false, resumedId,
+    resumeAgent: resumedId ? agent : undefined,
   });
 }
 
-async function openSession(id: string, resume: boolean) {
+async function openSession(id: string, agent: Agent) {
   const session = sessions.get(id)!;
-  const { project, terminal, fit, host } = session;
+  const { project, terminal, host } = session;
   terminal.open(host);
-  fit.fit();
+  fitSession(session);
+  const resume = Boolean(session.resumedId);
+  let codexTitle: string | undefined;
+  let titleTimer: ReturnType<typeof setTimeout> | undefined;
+  let titleRevision = 0;
+  let commandRevision = 0;
+  let kimiTitle: string | undefined;
+  let kimiTimer: ReturnType<typeof setTimeout> | undefined;
+  let kimiRevision = 0;
+  function checkKimiTitle() {
+    clearTimeout(kimiTimer);
+    const title = kimiTitle;
+    const revision = ++kimiRevision;
+    if (!title || resume || session.exited || session.agent !== 'kimi') return;
+    kimiTimer = setTimeout(() => {
+      if (session.exited) return;
+      void api.kimiTitle(id, title).then(thread => {
+        if (revision !== kimiRevision || session.exited) return;
+        if (!thread) {
+          // Kimi may flush state.json shortly after publishing the title; retry once.
+          if (!session.threadId) kimiTimer = setTimeout(checkKimiTitle, 1200);
+          return;
+        }
+        session.threadId = thread.id;
+        recordHistory(project, thread);
+        if (session.manualName) saveAlias(project, thread.id, session.manualName);
+        if (!session.manualName && !project.aliases?.[thread.id] && thread.name && session.name !== thread.name) {
+          session.name = thread.name;
+          renderPanes();
+        }
+        renderTree();
+      }).catch(() => {
+        // Title lookup is optional for older Kimi versions.
+      });
+    }, 350);
+  }
+  function checkCodexTitle() {
+    clearTimeout(titleTimer);
+    const title = codexTitle;
+    const revision = ++titleRevision;
+    if (!title || resume || session.threadId || !session.runningCodex || !session.hasCodexStatus) return;
+    titleTimer = setTimeout(() => {
+      if (session.exited || session.threadId) return;
+      void api.codexTitle(id, title).then(thread => {
+        if (!thread || revision !== titleRevision || session.exited) return;
+        session.threadId = thread.id;
+        recordHistory(project, thread);
+        if (session.manualName) saveAlias(project, thread.id, session.manualName);
+        if (!session.nameCustomized) {
+          session.name = project.aliases?.[thread.id] ?? thread.name ?? session.name;
+          session.nameCustomized = true;
+          renderPanes();
+        }
+        renderTree();
+      }).catch(() => {
+        // Title lookup is optional for older Codex versions.
+      });
+    }, 350);
+  }
+  terminal.onTitleChange(rawTitle => {
+    if (resume) return;
+    if (session.agent === 'kimi') {
+      // Kimi reports the session title (generated from the first prompt, truncated to 32 chars);
+      // the product name means the session is still untitled.
+      const title = rawTitle.trim();
+      if (!title || title === 'Kimi Code' || title === kimiTitle) return;
+      kimiTitle = title;
+      checkKimiTitle();
+      return;
+    }
+    if (session.threadId) return;
+    // The default Codex title is its thread name followed by the project name.
+    const projectSeparator = rawTitle.lastIndexOf(' | ');
+    const title = projectSeparator > 0
+      ? rawTitle.slice(0, projectSeparator)
+        .replace(/^(?:鈼?)?(?:[\u2800-\u28ff] |\[ [!.] \] Action Required )/, '')
+        .trim()
+      : undefined;
+    if (title !== codexTitle) {
+      codexTitle = title;
+      checkCodexTitle();
+    }
+  });
   terminal.parser.registerOscHandler(633, signal => {
     if (session.exited) return true;
     const previousAgent = session.agent;
     const [marker, commandAgent] = signal.split(';');
     if (marker === 'C') {
+      commandRevision++;
+      session.threadId = undefined;
+      codexTitle = undefined;
+      kimiTitle = undefined;
+      checkCodexTitle();
       session.resumeConfirmed = false;
       session.status = 'running';
       session.agent = knownAgent(commandAgent);
       session.runningCodex = session.agent === 'codex';
       session.hasCodexStatus = false;
     } else if (signal === 'A') {
+      commandRevision++;
+      session.threadId = undefined;
+      codexTitle = undefined;
+      checkCodexTitle();
       if (session.runningCodex && session.status === 'running') {
         session.status = 'complete';
       } else if (!session.runningCodex) {
@@ -259,6 +562,11 @@ async function openSession(id: string, resume: boolean) {
   });
   terminal.parser.registerOscHandler(7501, signal => {
     if (session.exited) return true;
+    if (signal.startsWith('?')) {
+      // pi-tui agents (Kimi CLI) only report state= after the terminal confirms OSC 7501 support.
+      if (session.started) api.write(id, '\x1b]7501;?\x1b\\');
+      return true;
+    }
     const state = /^state=([a-z]+)(?::|$)/.exec(signal)?.[1];
     const statuses: Record<string, keyof typeof statusLabels> = {
       working: 'running',
@@ -269,17 +577,21 @@ async function openSession(id: string, resume: boolean) {
     };
     const status = state ? statuses[state] : undefined;
     if (!status) return false;
+    const firstCodexStatus = !session.hasCodexStatus;
     session.status = status;
     session.hasCodexStatus = true;
     const agent = knownAgent(/(?:^|:)app=([a-z]+)(?::|$)/.exec(signal)?.[1]);
-    if (session.resumedId && (agent === 'codex' || (!agent && session.runningCodex)) && status !== 'error') {
+    if (session.resumedId && (!agent || agent === session.resumeAgent) && status !== 'error') {
       session.resumeConfirmed = true;
+      resuming.delete(session.project.path);
     }
+    if (session.resumedId && status === 'error') resuming.delete(session.project.path);
     if (agent && agent !== session.agent) {
       session.agent = agent;
       if (agent === 'codex') session.runningCodex = true;
       renderPanes();
     }
+    if (firstCodexStatus && (agent === 'codex' || (!agent && session.runningCodex))) checkCodexTitle();
     renderTree();
     return true;
   });
@@ -289,8 +601,37 @@ async function openSession(id: string, resume: boolean) {
   terminal.onResize(({ cols, rows }) => {
     if (session.started && !session.exited) api.resize(id, cols, rows);
   });
+  function canPasteImages() {
+    return session.started && !session.exited && session.agent === 'codex' && session.hasCodexStatus &&
+      session.status !== 'waiting' && terminal.modes.bracketedPasteMode;
+  }
+  host.addEventListener('paste', event => {
+    if (!canPasteImages() || !event.clipboardData) return;
+    const files = Array.from(event.clipboardData.files);
+    const text = event.clipboardData.getData('text/plain');
+    const revision = commandRevision;
+    event.preventDefault();
+    event.stopPropagation();
+    void api.clipboardImages(id, files).then(images => {
+      if (!canPasteImages() || revision !== commandRevision) return;
+      if (images?.files.length) {
+        // Codex treats each bracketed paste as a separate image attachment.
+        for (const file of images.files) terminal.paste(file);
+      } else if (images?.bitmap) {
+        api.write(id, '\x16');
+      } else if (text) {
+        terminal.paste(text);
+      }
+    }).catch(error => {
+      if (!canPasteImages() || revision !== commandRevision) return;
+      if (text) terminal.paste(text);
+      else showError(error);
+    });
+  }, true);
   terminal.attachCustomKeyEventHandler(event => {
-    if (event.type === 'keydown' && event.ctrlKey && event.key.toLowerCase() === 'c' && terminal.hasSelection()) {
+    if (event.isComposing || event.keyCode === 229) return true;
+    if (event.type === 'keydown' && (mac ? event.metaKey : event.ctrlKey) &&
+        event.key.toLowerCase() === 'c' && terminal.hasSelection()) {
       event.preventDefault();
       void navigator.clipboard.writeText(terminal.getSelection()).catch(showError);
       return false;
@@ -298,53 +639,78 @@ async function openSession(id: string, resume: boolean) {
     return true;
   });
   try {
-    await api.start(id, project.path, terminal.cols, terminal.rows, resume);
+    await api.start(id, project.path, terminal.cols, terminal.rows, session.resumedId, agent);
     session.started = true;
     if (!session.exited) api.resize(id, terminal.cols, terminal.rows);
   } catch (error) {
     if (!sessions.has(id)) return;
     session.exited = true;
     session.status = 'complete';
+    if (session.resumedId) resuming.delete(session.project.path);
     terminal.writeln('终端启动失败。');
     showError(error);
     renderTree();
   }
 }
 
-function startSession(project: Project, resume = false) {
+async function chooseAgent(project: Project, trigger: HTMLButtonElement) {
+  if (agentPicker.matches(':popover-open')) agentPicker.hidePopover();
+  const anchor = trigger.getBoundingClientRect();
+  agentPicker.textContent = '正在检测 Agent CLI…';
+  agentPicker.showPopover();
+  const loading = agentPicker.firstChild;
+  const position = () => {
+    agentPicker.style.left = `${Math.max(4, Math.min(anchor.right - agentPicker.offsetWidth, innerWidth - agentPicker.offsetWidth - 4))}px`;
+    const below = anchor.bottom + 4;
+    agentPicker.style.top = `${below + agentPicker.offsetHeight <= innerHeight
+      ? below : Math.max(4, anchor.top - agentPicker.offsetHeight - 4)}px`;
+  };
+  position();
+
+  const available = await api.availableAgents().catch(error => {
+    if (agentPicker.firstChild === loading && agentPicker.matches(':popover-open')) agentPicker.hidePopover();
+    throw error;
+  });
+  if (agentPicker.firstChild !== loading || !agentPicker.matches(':popover-open')) return;
+  agentPicker.replaceChildren();
+  if (!available.length) agentPicker.textContent = '未检测到可用的 Agent CLI';
+  for (const agent of available) {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.dataset.agent = agent;
+    option.append(agentIcon(agent), document.createTextNode(agents[agent].name));
+    option.onclick = () => {
+      agentPicker.hidePopover();
+      if (projects.includes(project)) startSession(project, agent);
+    };
+    agentPicker.append(option);
+  }
+  position();
+  agentPicker.querySelector('button')?.focus();
+}
+
+function startSession(project: Project, agent: Agent, resumeId?: string, resumeName?: string) {
   notice.textContent = '';
   const id = crypto.randomUUID();
-  createSession(project, id, resume ? 'Codex' : `PowerShell ${nextSession++}`, resume ? project.lastSession?.id : undefined);
+  createSession(project, id, resumeId ? (project.aliases?.[resumeId] ?? resumeName ?? agents[agent].name) : `${agents[agent].name} ${nextSession++}`,
+    resumeId, agent);
   selectSession(id);
-  void openSession(id, resume);
+  void openSession(id, agent);
   sessions.get(id)!.terminal.focus();
 }
 
-async function resumeSession(project: Project) {
-  if (resuming.has(project.path)) return;
-  resuming.add(project.path);
-  renderTree();
-  try {
-    const previous = await refreshProject(project);
-    if (!previous || !projects.includes(project)) {
-      showError('该项目没有可恢复的 Codex 会话');
-      return;
-    }
-    const existing = [...sessions].find(([, session]) =>
-      session.project === project && session.resumedId === previous.id && !session.exited &&
-      (session.runningCodex || session.status === 'ready'));
-    if (existing) selectSession(existing[0]);
-    else startSession(project, true);
-  } catch (error) {
-    showError(error);
-  } finally {
-    resuming.delete(project.path);
-    renderTree();
-  }
+async function resumeHistory(project: Project, history: import('./bridge').CodexSession) {
+  const existing = [...sessions].find(([, session]) => session.project.path === project.path &&
+    (session.threadId ?? session.resumedId) === history.id &&
+    (!session.resumedId || session.resumeAgent === (history.agent ?? 'codex')) && !session.exited);
+  if (existing) return selectSession(existing[0]);
+  startSession(project, history.agent ?? 'codex', history.id, history.name ?? undefined);
 }
 
 function disposeSession(id: string) {
-  sessions.get(id)?.terminal.dispose();
+  const session = sessions.get(id);
+  session?.terminal.dispose();
+  if (session?.resumedId && !session.resumeConfirmed) resuming.delete(session.project.path);
   sessions.delete(id);
   for (const [pane, assigned] of assignments.entries()) {
     if (assigned === id) assignments[pane] = undefined;
@@ -372,8 +738,8 @@ async function confirmRemoveProject(project: Project) {
   if (removeProjectDialog.open) return;
   const running = [...sessions.values()].some(session => session.project.path === project.path && !session.exited);
   removeProjectDialog.querySelector<HTMLElement>('.dialog-note')!.textContent = running
-    ? '项目目录和 Codex 会话历史会保留。移除后，该项目正在运行的终端会关闭。'
-    : '项目目录和 Codex 会话历史会保留。';
+    ? '\u9879\u76ee\u76ee\u5f55\u548c Codex \u4f1a\u8bdd\u5386\u53f2\u4f1a\u4fdd\u7559\u3002\u79fb\u9664\u540e\uff0c\u8be5\u9879\u76ee\u6b63\u5728\u8fd0\u884c\u7684\u7ec8\u7aef\u4f1a\u5173\u95ed\u3002'
+    : '\u9879\u76ee\u76ee\u5f55\u548c Codex \u4f1a\u8bdd\u5386\u53f2\u4f1a\u4fdd\u7559\u3002';
   removeProjectDialog.returnValue = 'cancel';
   const confirmed = await new Promise<boolean>(resolve => {
     removeProjectDialog.addEventListener('close', () => {
@@ -390,6 +756,7 @@ async function closeSession(index: number) {
   const session = sessions.get(id);
   if (!session || (!session.started && !session.exited)) return;
   if (!session.exited) {
+    closeSessionTitle.textContent = session.name;
     const confirmed = await new Promise<boolean>(resolve => {
       confirmation.returnValue = 'cancel';
       confirmation.addEventListener('close', () => resolve(confirmation.returnValue === 'close'), { once: true });
@@ -430,6 +797,10 @@ for (const [index, pane] of panes.entries()) {
     renameDialog.addEventListener('close', () => {
       if (renameDialog.returnValue === 'save' && input.value.trim()) {
         session.name = input.value.trim();
+        session.manualName = session.name;
+        const thread = session.threadId ?? session.resumedId;
+        if (thread) saveAlias(session.project, thread, session.name);
+        session.nameCustomized = true;
       }
       renderPanes(true);
       renderTree();
@@ -440,7 +811,8 @@ for (const [index, pane] of panes.entries()) {
 }
 
 document.addEventListener('keydown', event => {
-  if (!event.ctrlKey || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key) ||
+  if (event.isComposing || event.keyCode === 229 || !(mac ? event.metaKey : event.ctrlKey) ||
+      !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key) ||
       confirmation.open || renameDialog.open || sessions.size < 2) return;
   event.preventDefault();
   const ids = [...sessions.keys()];
@@ -451,7 +823,8 @@ document.addEventListener('keydown', event => {
 
 function renderSplitButton() {
   splitButton.setAttribute('aria-pressed', String(split));
-  splitButton.textContent = split ? '收起分屏' : '左右分屏';
+  splitButton.setAttribute('aria-label', split ? '收起分屏' : '左右分屏');
+  splitButton.title = split ? '收起分屏' : '左右分屏';
 }
 
 splitButton.onclick = () => {
@@ -485,6 +858,15 @@ addButton.onclick = async () => {
 api.onTerminalEvent(event => {
   const session = sessions.get(event.id);
   if (!session) return;
+  if (event.type === 'title') {
+    if (!session.runningCodex || session.exited || session.manualName || session.project.aliases?.[event.thread] ||
+        (session.threadId ?? session.resumedId) !== event.thread || session.name === event.name) return;
+    session.name = event.name;
+    recordHistory(session.project, { id: event.thread, name: event.name, agent: 'codex', updatedAt: new Date().toISOString() });
+    renderPanes();
+    renderTree();
+    return;
+  }
   if (event.type === 'data') {
     session.terminal.write(event.data);
     if (!session.unread && assignments[0] !== event.id && (!split || assignments[1] !== event.id)) {
@@ -495,12 +877,14 @@ api.onTerminalEvent(event => {
   else {
     session.exited = true;
     session.status = 'complete';
+    if (session.resumedId) resuming.delete(session.project.path);
     if (session.runningCodex) void refreshProject(session.project).catch(showError);
     if (session.agent) {
       session.agent = undefined;
       renderPanes();
     }
-    session.terminal.writeln(`\r\n进程已退出（${event.code}）`);
+    session.terminal.writeln(`\r
+\u8fdb\u7a0b\u5df2\u9000\u51fa\uff08${event.code})）`);
     renderTree();
   }
 });
@@ -511,7 +895,93 @@ addButton.disabled = true;
 splitButton.disabled = true;
 void api.projects().then(items => {
   projects.push(...items);
+  for (const project of items) histories.set(project.path, project.history ?? []);
   renderTree();
   addButton.disabled = false;
   splitButton.disabled = false;
-}).catch(showError);
+}).catch(error => {
+  showError(error);
+});
+
+function updateUsageAgent(agent?: Agent, refresh = false) {
+  if (agent === usageAgent && !refresh) return;
+  usageAgent = agent;
+  const request = ++usageRequest;
+  const known = knownAgent(agent);
+  usageAgentIcon.hidden = !known;
+  usageValues.hidden = !known;
+  if (known) {
+    const { name, logo } = agents[known];
+    usageAgentIcon.src = `agent-icons/${logo}`;
+    usageAgentIcon.alt = name;
+    usageAgentIcon.title = `${name} 余量`;
+    document.querySelector<HTMLElement>('#usage-status')!.setAttribute('aria-label', `${name} 余量`);
+    const secondaryLabel = known === 'kimi' ? 'Monthly' : 'Weekly';
+    const secondary = usageValues.querySelector<HTMLElement>('[data-window="weekly"]')!;
+    secondary.querySelector<HTMLElement>('.usage-label')!.textContent = secondaryLabel;
+    secondary.querySelector<HTMLElement>('.usage-track')!.setAttribute('aria-label', `${secondaryLabel} 剩余量`);
+  }
+  usageValues.querySelectorAll<HTMLElement>('[data-window]').forEach(element => {
+    element.querySelector<HTMLElement>('.usage-fill')!.style.width = '0%';
+    element.querySelector<HTMLElement>('.usage-fill')!.style.backgroundColor = '';
+    element.querySelector<HTMLElement>('.usage-track')!.removeAttribute('aria-valuenow');
+    element.querySelector<HTMLElement>('.usage-percent')!.textContent = '--';
+    element.querySelector<HTMLElement>('.usage-percent')!.style.color = '';
+  });
+  if (!known) return;
+  const cached = usageCache.get(known);
+  if (cached) renderRateLimits(known, cached);
+  void refreshRateLimits(known, request);
+}
+
+function refreshCurrentRateLimits() {
+  if (!usageAgent || document.visibilityState === 'hidden') return;
+  void refreshRateLimits(usageAgent, ++usageRequest);
+}
+
+window.setInterval(refreshCurrentRateLimits, 120_000);
+window.addEventListener('focus', refreshCurrentRateLimits);
+document.addEventListener('visibilitychange', refreshCurrentRateLimits);
+
+async function refreshRateLimits(agent: Agent, request: number) {
+  try {
+    const limits = await api.rateLimits(agent);
+    if (request !== usageRequest || limits?.agent !== agent) return;
+    const valid = limits.fiveHour !== undefined || limits.weekly !== undefined || limits.monthly !== undefined;
+    if (valid) usageCache.set(agent, limits);
+    renderRateLimits(agent, valid ? limits : usageCache.get(agent));
+  } catch {
+    if (request !== usageRequest) return;
+    renderRateLimits(agent, usageCache.get(agent));
+  }
+}
+
+function renderRateLimits(agent: Agent, limits?: CodexRateLimits) {
+  for (const key of agent === 'kimi' ? ['fiveHour', 'monthly'] as const : ['fiveHour', 'weekly'] as const) {
+    const element = usageValues.querySelector<HTMLElement>(`[data-window="${key === 'monthly' ? 'weekly' : key}"]`)!;
+    const track = element.querySelector<HTMLElement>('.usage-track')!;
+    const fill = element.querySelector<HTMLElement>('.usage-fill')!;
+    const percent = element.querySelector<HTMLElement>('.usage-percent')!;
+    const value = limits?.[key];
+    if (value === undefined) {
+      fill.style.width = '0%';
+      fill.style.backgroundColor = '';
+      track.removeAttribute('aria-valuenow');
+      percent.textContent = '不可用';
+      percent.style.color = '';
+    } else {
+      const remaining = Math.max(0, Math.min(100, value));
+      const ratio = remaining / 100;
+      const green = [34, 197, 94];
+      const darkRed = [127, 29, 29];
+      const color = green.map((channel, index) =>
+        Math.round(darkRed[index] + (channel - darkRed[index]) * ratio));
+      const colorValue = `rgb(${color.join(', ')})`;
+      fill.style.width = `${remaining}%`;
+      fill.style.backgroundColor = colorValue;
+      track.setAttribute('aria-valuenow', String(Math.round(remaining)));
+      percent.textContent = `${Math.round(remaining)}%`;
+      percent.style.color = colorValue;
+    }
+  }
+}

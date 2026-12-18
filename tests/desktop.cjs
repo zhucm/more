@@ -1,31 +1,134 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
-const { join, resolve } = require('node:path');
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs');
+const { delimiter, join, resolve } = require('node:path');
+
+const mac = process.platform === 'darwin';
+const projectName = mac ? "测试 project's" : 'test-project';
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 if (!process.versions.electron) {
   const scratch = resolve('dist', 'smoke');
   mkdirSync(scratch, { recursive: true });
   const profile = mkdtempSync(join(scratch, 'profile-'));
-  const project = join(profile, 'test-project');
+  const project = join(profile, projectName);
   mkdirSync(project);
-  copyFileSync(process.execPath, join(project, 'codex.exe'));
+  const codexHome = join(profile, 'codex-home');
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, 'session_index.jsonl'), '');
+  if (mac) {
+    symlinkSync(project, join(profile, 'project-link'));
+    writeFileSync(join(project, 'codex'), '#!/bin/sh\nexec ' +
+      shellQuote(process.execPath) + ' ' + shellQuote(project + '/') + '"$1" "${2-}"\n', { mode: 0o700 });
+    writeFileSync(join(profile, '.zlogin'), 'export PATH=' + shellQuote(project) + ':$PATH\nexport LC_ALL=C\n');
+  } else {
+    copyFileSync(process.execPath, join(project, 'codex.exe'));
+    writeFileSync(join(project, 'kimi.cmd'), '@echo off\r\nnode "%~dp0kimi.js" %*\r\n');
+  }
+  writeFileSync(join(project, mac ? 'gemini' : 'gemini.cmd'), mac
+    ? '#!/bin/sh\nprintf "MORE-AGENT-GEMINI\\n"\n'
+    : '@echo MORE-AGENT-GEMINI\r\n', { mode: 0o700 });
+  const kimiScript = String.raw`
+if (process.argv[2] === '--session') console.log('RESUMED-KIMI ' + process.argv[3]);
+process.stdout.write('\x1b[?2004h\x1b]7501;?\x1b\\');
+console.log('KIMI-STARTED');
+let input = '';
+let phase = 0;
+process.stdin.on('data', data => {
+  input += data.toString();
+  if (input.includes('exit') || input.includes('\x03')) {
+    process.stdout.write('\x1b]7501;state=clear\x1b\\');
+    process.exit(0);
+  }
+  if (phase === 0 && input.includes('\x1b]7501;?')) {
+    phase = 1;
+    setTimeout(() => {
+      process.stdout.write('\x1b]7501;state=idle:app=kimi-code\x1b\\');
+      console.log('KIMI-IDLE');
+    }, 600);
+  } else if (phase === 1 && input.includes('\r')) {
+    phase = 2;
+    const typed = input.replaceAll('\x1b]7501;?\x1b\\', '');
+    const prompt = typed.slice(0, typed.indexOf('\r')).trim();
+    if (prompt) {
+      const sessionId = 'session_kimitest' + Date.now().toString(36);
+      const stateDir = require('node:path').join(process.env.KIMI_CODE_HOME, 'sessions', 'wd_fake', sessionId);
+      require('node:fs').mkdirSync(stateDir, { recursive: true });
+      require('node:fs').writeFileSync(require('node:path').join(stateDir, 'state.json'), JSON.stringify({
+        id: sessionId, version: 2, cwd: process.cwd().replaceAll('\\', '/'), archived: false,
+        title: '修复登录页样式并补充单元测试', titleKind: 'generated', lastPrompt: prompt,
+        createdAt: Date.now(), updatedAt: Date.now(), isCustomTitle: false,
+      }));
+      process.stdout.write('\x1b]0;' + '修复登录页样式并补充单元测试'.slice(0, 32) + '\x07');
+      console.log('KIMI-TITLED');
+    }
+    setTimeout(() => process.stdout.write('\x1b]7501;state=working:app=kimi-code\x1b\\'), 100);
+    setTimeout(() => {
+      process.stdout.write('\x1b]7501;state=done:app=kimi-code\x1b\\');
+      console.log('KIMI-DONE');
+    }, 900);
+    setTimeout(() => {
+      process.stdout.write('\x1b]7501;state=idle:app=kimi-code\x1b\\');
+      console.log('KIMI-IDLE-AGAIN');
+    }, 1400);
+  }
+});
+process.stdin.resume();
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+`;
+  if (mac) writeFileSync(join(project, 'kimi'), '#!/usr/bin/env node\n' + kimiScript, { mode: 0o700 });
+  else writeFileSync(join(project, 'kimi.js'), kimiScript);
   writeFileSync(join(project, 'app-server'), `
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const request = JSON.parse(line);
       if (request.id === 0) console.log(JSON.stringify({ id: 0, result: {} }));
       if (request.id === 1) {
-        if (request.params.cwd !== process.cwd() || request.params.limit !== 1) process.exit(1);
+        const title = request.params.searchTerm;
+        const limits = title ? [20] : [1, 1000];
+        if (request.params.cwd !== __dirname || process.cwd() !== (process.platform === 'darwin' ? require('node:os').homedir() : __dirname) || !limits.includes(request.params.limit)) process.exit(1);
         require('node:assert/strict').equal(request.params.sourceKinds, undefined);
-        console.log(JSON.stringify({ id: 1, result: { data: [{ id: 'test-session-id', name: 'Saved Codex thread', source: 'vscode' }] } }));
+        const data = title
+          ? [{ id: 'different-id', name: 'Other terminal title' },
+            { id: 'current-id', name: 'Fix clipboard input' },
+            { id: 'second-id', name: 'Review project layout' }]
+          : process.env.MORE_TEST_STAGE === 'restore'
+            ? [{ id: 'current-id', name: 'Fix clipboard input' }]
+            : [{ id: 'second-id', name: 'Review project layout', source: 'vscode' },
+              { id: 'current-id', name: 'Fix clipboard input' }];
+        console.log(JSON.stringify({ id: 1, result: { data } }));
       }
     });
   `);
-  writeFileSync(join(project, 'resume'), "console.log('RESUMED ' + process.argv[2]); setTimeout(() => { process.stdout.write(String.fromCharCode(27) + ']7501;state=idle:app=codex' + String.fromCharCode(7)); }, 1500); setTimeout(() => {}, 20000);");
-  for (const stage of ['create', 'restore']) {
+  writeFileSync(join(project, 'resume'), String.raw`
+    console.log('RESUMED ' + process.argv[2]);
+    setTimeout(() => process.stdout.write('\x1b[?2004h\x1b]7501;state=idle:app=codex\x07'), 1500);
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    let input = '';
+    process.stdin.on('data', data => {
+      input += data.toString();
+      const bracket = value => '\x1b[200~' + value + '\x1b[201~';
+      if (input.includes(bracket('file:///tmp/first.png') + bracket('file:///tmp/second.jpg'))) {
+        console.log('TWO IMAGE PASTES');
+        input = '';
+      } else if (input.includes('\x16')) {
+        console.log('BITMAP PASTE');
+        input = '';
+      } else if (input.includes(bracket('普通文本'))) {
+        console.log('TEXT PASTE');
+        input = '';
+      }
+    });
+  `);
+  for (const stage of ['scroll', 'create', 'restore']) {
+    if (stage === 'restore') {
+      const projects = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'));
+      projects[0].lastSession = { id: 'current-id', name: 'Fix clipboard input' };
+      writeFileSync(join(profile, 'projects.json'), JSON.stringify(projects, null, 2));
+    }
     const result = spawnSync(require('electron'), [__filename, profile, stage], {
       stdio: 'inherit', windowsHide: true, timeout: 45000,
-      env: { ...process.env, PATH: project + ';' + process.env.PATH },
+      env: { ...process.env, CODEX_HOME: codexHome, KIMI_CODE_HOME: join(profile, 'kimi-home'),
+        MORE_TEST_STAGE: stage, PATH: project + delimiter + process.env.PATH, ...(mac ? { ZDOTDIR: profile } : {}) },
     });
     if (result.error) throw result.error;
     if (result.status !== 0) process.exit(result.status ?? 1);
@@ -38,20 +141,54 @@ if (!process.versions.electron) {
 const { app, dialog, ipcMain } = require('electron');
 const [profile, stage] = process.argv.slice(-2);
 app.setPath('userData', profile);
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [join(profile, 'test-project')] });
-  dialog.showMessageBoxSync = () => 1;
+let directorySelections = 0;
+dialog.showOpenDialog = async () => ({
+  canceled: false,
+  filePaths: [join(profile, mac && directorySelections++ > 0 ? 'project-link' : projectName)],
+});
+dialog.showMessageBoxSync = () => 1;
 dialog.showErrorBox = (title, message) => {
   console.error(title, message);
   app.exit(1);
 };
 const started = [];
+let clipboardRequests = 0;
+let kimiUsageRequests = 0;
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
+  if (stage === 'scroll' && channel === 'projects:list') {
+    return Array.from({ length: 60 }, (_, index) => ({
+      name: `Scroll project ${index + 1}`, path: join(profile, `scroll-${index}`),
+    }));
+  }
+  if (stage === 'scroll' && channel === 'projects:history') {
+    return new Promise(resolve => setTimeout(() => resolve([
+      { id: 'scroll-history', name: 'Loaded history', agent: 'codex' },
+    ]), 1000));
+  }
   if (channel === 'terminal:start') started.push(args[1]);
+  if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
+    return kimiUsageRequests++ === 1 ? { agent: 'kimi', fiveHour: 64, monthly: 37 } : { agent: 'kimi' };
+  }
+  if (mac && channel === 'terminal:clipboard-images') {
+    return [
+      { files: ['file:///tmp/first.png', 'file:///tmp/second.jpg'], bitmap: false },
+      { files: [], bitmap: true },
+      { files: [], bitmap: false },
+    ][clipboardRequests++];
+  }
   return handler(...args);
 });
 
 app.on('browser-window-created', (_event, window) => {
+  const shellOutput = new Map();
+  const send = window.webContents.send.bind(window.webContents);
+  window.webContents.send = (channel, event) => {
+    if (channel === 'terminal:event' && event.type === 'data') {
+      shellOutput.set(event.id, (shellOutput.get(event.id) ?? '') + event.data);
+    }
+    send(channel, event);
+  };
   window.hide();
   window.on('show', () => window.hide());
   window.webContents.setBackgroundThrottling(false);
@@ -60,7 +197,7 @@ app.on('browser-window-created', (_event, window) => {
     const click = async selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const waitFor = async condition => {
       for (let attempt = 0; attempt < 100; attempt++) {
-        if (await run(condition)) return;
+        if (await (typeof condition === 'function' ? condition() : run(condition))) return;
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       const state = await run('({ notice: document.querySelector("#notice").textContent, rows: [...document.querySelectorAll(".xterm-rows")].map(rows => rows.textContent) })');
@@ -68,27 +205,76 @@ app.on('browser-window-created', (_event, window) => {
     };
     try {
       await waitFor('!document.querySelector("#add").disabled');
+      assert.equal(await run('document.querySelector("#app-version").textContent.trim()'),
+        'v' + require('../package.json').version);
+      if (stage === 'scroll') {
+        const scrollTop = await run(`(() => {
+          const tree = document.querySelector('#tree');
+          tree.scrollTop = tree.scrollHeight;
+          return tree.scrollTop;
+        })()`);
+        assert.ok(scrollTop > 0);
+        await click('#tree details:last-child summary');
+        await waitFor('document.querySelector("#tree details:last-child .sessions")?.textContent.includes("正在加载历史会话")');
+        assert.equal(await run('document.querySelector("#tree").scrollTop'), scrollTop);
+        await waitFor('document.querySelector("#tree details:last-child .resume-session")?.textContent.includes("Loaded history")');
+        assert.equal(await run('document.querySelector("#tree").scrollTop'), scrollTop);
+        console.log('Project tree scroll position survives expansion and history loading.');
+        window.close();
+        return;
+      }
       if (stage === 'restore') {
         assert.equal(await run('document.querySelector("details").open'), false);
         assert.equal(await run('document.querySelectorAll(".terminal-host").length'), 0);
         assert.equal(started.length, 0);
         const [project] = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'));
-        assert.deepEqual(project.lastSession, { id: 'test-session-id', name: 'Saved Codex thread' });
+        assert.deepEqual(project.lastSession, { id: 'current-id', name: 'Fix clipboard input' });
+        assert.equal(project.aliases?.['second-id'], 'Manual name');
+        assert.ok(project.history.some(item => item.id === 'current-id' && item.agent === 'codex'));
+        assert.ok(project.history.some(item => item.agent === 'kimi'));
         await click('summary');
-        assert.equal(await run('document.querySelectorAll(".resume-session").length'), 1);
-        assert.equal(await run('document.querySelector(".resume-session").textContent'), '上次会话');
-        await click('.resume-session');
-        await waitFor('document.querySelector(".xterm-rows")?.textContent.replace(/\\s/g, " ").includes("RESUMED test-session-id")');
+        await waitFor('document.querySelectorAll(".resume-session").length === 2');
+        await run(`[...document.querySelectorAll('.resume-session')].find(item => item.textContent.startsWith('Fix clipboard input')).click()`);
+        await waitFor('document.querySelector(".xterm-rows")?.textContent.replace(/\\s/g, " ").includes("RESUMED current-id")');
         await waitFor('document.querySelector(".session-name img[data-agent=codex]")?.naturalWidth > 0');
+        assert.equal(await run('document.querySelector(".session-name").textContent'), 'Fix clipboard input');
+        writeFileSync(join(profile, 'codex-home', 'session_index.jsonl'),
+          JSON.stringify({ id: 'current-id', thread_name: 'Restored live title' }) + '\n' +
+          JSON.stringify({ id: 'second-id', thread_name: 'Unrelated thread title' }) + '\n');
+        await waitFor('document.querySelector(".session-name").textContent === "Restored live title"');
+        assert.ok(await run('document.querySelector(".pane-title").textContent.endsWith("Restored live title")'));
+        await new Promise(resolve => setTimeout(resolve, 1300));
+        assert.equal(await run('document.querySelector(".session-name").textContent'), 'Restored live title');
         assert.equal(started.length, 1);
-        await waitFor('!document.querySelector(".resume-session")');
+        await waitFor('document.querySelectorAll(".resume-session").length === 1');
         assert.equal(started.length, 1);
+        const kimiHistory = project.history.find(item => item.agent === 'kimi');
+        await run(`[...document.querySelectorAll('.resume-session')].find(item => item.textContent.startsWith(${JSON.stringify(kimiHistory.name)})).click()`);
+        await waitFor(() => started.length === 2 && shellOutput.get(started[1])?.includes('RESUMED-KIMI ' + kimiHistory.id));
+        await waitFor('document.querySelector(".session-name img[data-agent=kimi]")?.naturalWidth > 0');
+        await run(`[...document.querySelectorAll('.session-entry')].find(item => item.textContent.startsWith('Restored live title')).click()`);
+        if (mac) {
+          const paste = text => run(`(() => {
+            const data = new DataTransfer();
+            data.setData('text/plain', ${JSON.stringify(text)});
+            document.querySelector('.xterm-helper-textarea').dispatchEvent(
+              new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+          })()`);
+          await paste('Finder fallback');
+          await waitFor(() => shellOutput.get(started[0])?.includes('TWO IMAGE PASTES'));
+          await paste('');
+          await waitFor(() => shellOutput.get(started[0])?.includes('BITMAP PASTE'));
+          await paste('普通文本');
+          await waitFor(() => shellOutput.get(started[0])?.includes('TEXT PASTE'));
+        }
         await click('.remove-project');
         await click('#remove-project-dialog button[value=cancel]');
+        await waitFor('!document.querySelector("#remove-project-dialog").open');
         await waitFor('!!document.querySelector("details")');
         assert.equal(await run('document.querySelectorAll(".terminal-host").length'), 1);
         assert.equal(JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8')).length, 1);
         await click('.remove-project');
+        await waitFor('document.querySelector("#remove-project-dialog").open');
         assert.equal(await run('document.querySelectorAll(".terminal-host").length'), 1);
         await click('#remove-project-dialog button[value=remove]');
         await waitFor('!document.querySelector("details") && !document.querySelector(".terminal-host")');
@@ -97,35 +283,141 @@ app.on('browser-window-created', (_event, window) => {
         return;
       }
       await click('#add');
-      await waitFor('!!document.querySelector(".resume-session")');
-      await click('.new-terminal');
-      await waitFor('/PS\\s/.test(document.querySelector(".xterm-rows")?.textContent)');
+      await waitFor('document.querySelector("details")?.open && !!document.querySelector(".new-session")');
+      if (mac) {
+        const project = await run('window.pstation.addProject()');
+        const records = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'));
+        assert.deepEqual(records, [project]);
+      }
+      await click('.new-session');
+      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=gemini]")');
+      assert.ok(await run('document.querySelector("#agent-picker button[data-agent=codex]")'));
+      await click('#agent-picker button[data-agent=gemini]');
+      const shellReady = index => () => shellOutput.get(started[index])?.includes('\x1b]633;A\x07');
+      await waitFor(shellReady(0));
+      await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-GEMINI'));
+      assert.match(await run('document.querySelector(".session-name").textContent'), /^Gemini 1$/);
       assert.equal(await run('document.querySelector(".session-status").dataset.status'), 'ready');
       const write = (id, data) => run(`window.pstation.write(${JSON.stringify(id)}, ${JSON.stringify(data)})`);
-      await write(started[0], `$emitStatus = { param($state) [Console]::Write(([char]27) + ']7501;state=' + $state + ':app=codex' + [char]27 + '\\') }; [Console]::Write(([char]27) + ']633;C;codex' + [char]7); & $emitStatus working; Start-Sleep -Seconds 1; [Console]::Write(([char]27) + ']633;A' + [char]7); Start-Sleep -Seconds 1\r`);
+      const titleCommand = (title, wait = 2) => mac
+        ? String.raw`printf '\e]633;C;codex\a\e]7501;state=working:app=codex\a\e]0;%s\a' '${title} | project'; sleep ${wait}` + '\r'
+        : `[Console]::Write(([char]27 + ']633;C;codex' + [char]7 + [char]27 + ']7501;state=working:app=codex' + [char]7 + [char]27 + ']0;${title} | project' + [char]7)); Start-Sleep -Seconds ${wait}\r`;
+      if (mac) {
+        await write(started[0], "printf 'MORE-LOCALE:%s\\n' \"$(locale charmap)\"; printf 'MORE-INPUT:%s\\n' ");
+        await write(started[0], '中');
+        await write(started[0], '文');
+        await write(started[0], '\r');
+        await waitFor(() => shellOutput.get(started[0])?.includes('MORE-LOCALE:UTF-8\r\nMORE-INPUT:中文\r\n'));
+        await waitFor('document.querySelector(".xterm-rows").textContent.includes("MORE-INPUT:中文")');
+      }
+      await write(started[0], mac
+        ? String.raw`emitStatus() { printf '\e]7501;state=%s:app=codex\e\\' "$1"; }; printf '\e]633;C;codex\a'; emitStatus working; sleep 1; printf '\e]633;A\a'; sleep 1` + '\r'
+        : `$emitStatus = { param($state) [Console]::Write(([char]27) + ']7501;state=' + $state + ':app=codex' + [char]27 + '\\') }; [Console]::Write(([char]27) + ']633;C;codex' + [char]7); & $emitStatus working; Start-Sleep -Seconds 1; [Console]::Write(([char]27) + ']633;A' + [char]7); Start-Sleep -Seconds 1\r`);
       await waitFor('document.querySelector(".session-status").dataset.status === "running"');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").animationName'), 'session-dashes');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgba(0, 0, 0, 0)');
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
-      await write(started[0], '& $emitStatus blocked; Start-Sleep -Seconds 1; & $emitStatus idle; Start-Sleep -Seconds 2\r');
+      await write(started[0], mac
+        ? 'emitStatus blocked; sleep 1; emitStatus idle; sleep 2\r'
+        : '& $emitStatus blocked; Start-Sleep -Seconds 1; & $emitStatus idle; Start-Sleep -Seconds 2\r');
       await waitFor('document.querySelector(".session-status").dataset.status === "waiting"');
-      assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(242, 198, 109)');
+      assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(53, 224, 111)');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").animationName'), 'none');
-      assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(136, 214, 163)');
+      assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(53, 224, 111)');
       for (const agent of ['grok', 'deepseek']) {
-        await write(started[0], 'function ' + agent + ' { Start-Sleep -Seconds 2 }\r');
+        await write(started[0], mac ? agent + '() { sleep 2; }\r' : 'function ' + agent + ' { Start-Sleep -Seconds 2 }\r');
         await write(started[0], agent + '\r');
         const icon = 'img[data-agent=' + agent + ']';
         await waitFor('document.querySelector(".session-name ' + icon + '")?.naturalWidth > 0 && document.querySelector(".pane-title ' + icon + '")?.naturalWidth > 0');
-        await waitFor('!document.querySelector(".agent-icon")');
+        await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
       }
+      await write(started[0], titleCommand('Unsaved prompt'));
+      await waitFor('document.querySelector(".session-status").dataset.status === "running"');
+      await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
+      assert.match(await run('document.querySelector(".session-name").textContent'), /^Gemini 1$/);
+      await write(started[0], titleCommand('Fix clipboard input'));
+      await waitFor('document.querySelector(".session-name").textContent === "Fix clipboard input"');
+      assert.match(await run('document.querySelector(".pane-title").textContent'), /Fix clipboard input$/);
+      await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
+      await write(started[0], titleCommand('Review project layout'));
+      await waitFor('!!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
+      await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
+      assert.equal(await run('document.querySelector(".session-name").textContent'), 'Fix clipboard input');
+      await click('.new-session');
+      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=kimi]")');
+      await click('#agent-picker button[data-agent=kimi]');
+      const kimiOutput = () => shellOutput.get(started[1]) ?? '';
+      await waitFor(() => kimiOutput().includes('KIMI-STARTED'));
+      assert.match(await run('document.querySelector(".session-name").textContent'), /^Kimi 2$/);
+      await waitFor('document.querySelector("[data-window=weekly] .usage-label").textContent === "Monthly"');
+      await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "不可用"');
+      await click('.session-entry');
+      await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "64%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "37%"');
+      await click('.session-entry');
+      await waitFor(() => kimiUsageRequests >= 3);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await run('document.querySelector("[data-window=fiveHour] .usage-percent").textContent'), '64%');
+      assert.equal(await run('document.querySelector("[data-window=weekly] .usage-percent").textContent'), '37%');
+      assert.ok(await run('document.querySelector(".session-name img[data-agent=kimi]")?.naturalWidth > 0 && document.querySelector(".pane-title img[data-agent=kimi]")?.naturalWidth > 0'));
+      await waitFor('document.querySelector(".session-status").dataset.status === "running"');
+      await waitFor(() => kimiOutput().includes('KIMI-IDLE'));
+      await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      const kimiPrompt = '请修复登录页面的样式问题并补充对应的单元测试代码保证整体覆盖率不低于百分之八十';
+      const kimiTitle = '修复登录页样式并补充单元测试';
+      await write(started[1], kimiPrompt + '\r');
+      await waitFor('document.querySelector(".session-status").dataset.status === "running"');
+      assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").getPropertyValue("--running-border-color").trim()'), '#8ebdff');
+      await waitFor(() => kimiOutput().includes('KIMI-TITLED'));
+      await waitFor(`document.querySelector(".session-name").textContent === ${JSON.stringify(kimiTitle)}`);
+      assert.ok(await run(`document.querySelector(".pane-title").textContent.endsWith(${JSON.stringify(kimiTitle)})`));
+      await waitFor(() => {
+        const history = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'))[0].history;
+        return history?.some(item => item.agent === 'kimi' && item.name === kimiTitle) &&
+          history.some(item => item.agent === 'codex' && item.id === 'current-id');
+      });
+      await waitFor(() => kimiOutput().includes('KIMI-DONE'));
+      await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
+      await waitFor(() => kimiOutput().includes('KIMI-IDLE-AGAIN'));
+      await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      const promptMarkers = () => (kimiOutput().match(/\x1b\]633;A\x07/g) ?? []).length;
+      const prompts = promptMarkers();
+      await write(started[1], 'exit\r');
+      await waitFor(() => promptMarkers() > prompts);
+      await write(started[1], 'exit\r');
+      await waitFor('document.querySelectorAll(".session-name")[0].textContent.includes("已退出")');
       await click('#split');
-      await click('.new-terminal');
-      await waitFor('[...document.querySelectorAll(".xterm-rows")].filter(rows => /PS\\s/.test(rows.textContent)).length === 2');
+      await click('.new-session');
+      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=gemini]")');
+      assert.ok(await run('document.querySelector("#agent-picker button[data-agent=codex]")'));
+      await click('#agent-picker button[data-agent=gemini]');
+      await waitFor(shellReady(2));
+      await click('.pane.active .rename');
+      await run('document.querySelector("#rename input").value = "Manual name"');
+      await click('#rename button[value=save]');
+      await waitFor('document.querySelector(".pane.active .pane-title").textContent.endsWith("Manual name")');
+      await write(started[2], titleCommand('Review project layout'));
+      await waitFor('!!document.querySelectorAll(".session-entry")[0].querySelector(".agent-icon")');
+      await waitFor('!document.querySelectorAll(".session-entry")[0].querySelector(".agent-icon")');
+      assert.equal(await run('document.querySelectorAll(".session-name")[0].textContent'), 'Manual name');
+      await write(started[2], titleCommand('Review project layout', 12));
+      await waitFor('document.querySelectorAll(".session-entry")[0].querySelector(".session-status").dataset.status === "running"');
+      writeFileSync(join(profile, 'codex-home', 'session_index.jsonl'),
+        JSON.stringify({ id: 'second-id', thread_name: 'Other thread title' }) + '\n');
+      await new Promise(resolve => setTimeout(resolve, 1300));
+      assert.equal(await run('document.querySelectorAll(".session-name")[0].textContent'), 'Manual name');
+      assert.ok(await run('[...document.querySelectorAll(".pane:not([hidden]) .pane-title")].some(title => title.textContent.endsWith("Manual name"))'));
+      assert.equal(await run('document.querySelectorAll(".session-name")[2].textContent'), 'Fix clipboard input');
+      await write(started[2], '\x03');
+      await waitFor('document.querySelectorAll(".session-entry")[0].querySelector(".session-status").dataset.status !== "running"');
+      await waitFor(() => JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'))[0].aliases?.['second-id'] === 'Manual name');
       assert.equal(await run('document.querySelectorAll(".pane:not([hidden]) .terminal-host").length'), 2);
       assert.match(await run('getComputedStyle(document.querySelector(".pane.active .pane-header")).boxShadow'), /53, 224, 111/);
+      await run(`document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'ArrowUp', altKey: true, ${mac ? 'metaKey' : 'ctrlKey'}: true, bubbles: true,
+      }))`);
+      assert.equal(await run('document.querySelector(".pane.active") === document.querySelector(".pane")'), true);
       const widths = () => run('[...document.querySelectorAll(".pane")].map(pane => pane.clientWidth)');
       const [leftBefore, rightBefore] = await widths();
       await run(`(() => {
@@ -150,9 +442,9 @@ app.on('browser-window-created', (_event, window) => {
       assert.deepEqual(await widths(), [leftAfter, rightAfter]);
       for (const [index, id] of started.entries()) {
         await write(id, 'exit\r');
-        await waitFor(`document.querySelectorAll(".session-name")[${index}].textContent.includes("已退出")`);
+        await waitFor(`document.querySelectorAll(".session-name")[${started.length - index - 1}].textContent.includes("已退出")`);
       }
-      console.log('PowerShell wait, run and completion states and split controls passed.');
+      console.log('Shell wait, run and completion states and split controls passed.');
       window.close();
     } catch (error) {
       console.error(error);

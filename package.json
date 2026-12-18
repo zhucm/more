@@ -1,6 +1,6 @@
 {
   "name": "more",
-  "version": "0.1.9",
+  "version": "0.1.31",
   "description": "Windows PowerShell and Codex terminal workspace",
   "main": "dist/main.js",
   "private": true,
@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && node scripts/build.cjs",
     "test": "npm run build && node --test --test-force-exit tests/terminal.test.cjs",
     "test:desktop": "npm run build && node tests/desktop.cjs",
-    "package": "npm run build && electron-builder --win portable --x64 --config.electronDist=node_modules/electron/dist"
+    "package": "npm run build && electron-builder --dir --win --x64 --config.electronDist=node_modules/electron/dist && node scripts/package-windows.cjs"
   },
   "dependencies": {
     "node-pty": "^1.1.0"
@@ -27,7 +27,11 @@
     "appId": "local.pstation.desktop",
     "productName": "more",
     "artifactName": "more-${version}.exe",
-    "compression": "store",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en",
+      "zh-CN"
+    ],
     "directories": {
       "output": "release"
     },
@@ -35,6 +39,7 @@
       "dist/*.js",
       "dist/*.html",
       "dist/*.css",
+      "dist/*.png",
       "dist/agent-icons/**",
       "package.json"
     ],
@@ -43,7 +48,8 @@
     ],
     "npmRebuild": false,
     "win": {
-      "signAndEditExecutable": false
+      "icon": "src/O.ico",
+      "signExecutable": false
     }
   }
 }
