@@ -42,7 +42,7 @@ type Session = {
   threadId?: string;
   manualName?: string;
   nameCustomized?: boolean;
-  scrollTop?: number;
+  viewportLine?: number;
   terminal: Terminal;
   fit: FitAddon;
   host: HTMLDivElement;
@@ -260,6 +260,13 @@ function renderEmptyPane(surface: HTMLElement, index: number) {
 }
 
 function renderPanes(focus = false, refreshUsage = false) {
+  const visibleHosts = new Map<HTMLElement, HTMLElement>();
+  for (const session of sessions.values()) {
+    if (!session.host.offsetParent || !session.host.parentElement) continue;
+    visibleHosts.set(session.host, session.host.parentElement);
+    const { baseY, viewportY } = session.terminal.buffer.active;
+    session.viewportLine = viewportY < baseY ? viewportY : undefined;
+  }
   splitDivider.hidden = !split;
   panes[1].hidden = !split;
   for (const [index, pane] of panes.entries()) {
@@ -286,20 +293,25 @@ function renderPanes(focus = false, refreshUsage = false) {
   const activeSession = assignments[activePane];
   updateUsageAgent(activeSession ? sessions.get(activeSession)?.agent : undefined, refreshUsage);
   fitVisible();
+  for (const id of assignments) {
+    const session = id ? sessions.get(id) : undefined;
+    if (!session || !session.host.offsetParent ||
+        visibleHosts.get(session.host) === session.host.parentElement) continue;
+    const { baseY } = session.terminal.buffer.active;
+    const line = Math.min(session.viewportLine ?? baseY, baseY);
+    session.terminal.scrollToLine(line);
+    // A hidden or reparented viewport can reset its native scrollbar independently of xterm.
+    const viewport = session.host.querySelector<HTMLElement>('.xterm-viewport');
+    if (viewport) {
+      const maxScroll = viewport.scrollHeight - viewport.clientHeight;
+      viewport.scrollTop = baseY ? maxScroll * line / baseY : 0;
+    }
+  }
   const id = assignments[activePane];
   if (focus && id) sessions.get(id)?.terminal.focus();
 }
 
 function selectSession(id: string) {
-  const switching = !split && assignments[0] !== id;
-  if (switching && assignments[0]) {
-    const previous = sessions.get(assignments[0]);
-    const viewport = previous?.host.querySelector<HTMLElement>('.xterm-viewport');
-    if (previous && viewport) {
-      previous.scrollTop = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop > 1
-        ? viewport.scrollTop : undefined;
-    }
-  }
   const existing = assignments.indexOf(id);
   if (existing >= 0 && (split || existing === 0)) activePane = existing;
   else {
@@ -307,13 +319,6 @@ function selectSession(id: string) {
     assignments[activePane] = id;
   }
   renderPanes(true, true);
-  if (switching) {
-    const session = sessions.get(id);
-    if (session?.scrollTop === undefined) session?.terminal.scrollToBottom();
-    // Reattaching a terminal can reset the native scrollbar while its buffer is already at the bottom.
-    const viewport = session?.host.querySelector<HTMLElement>('.xterm-viewport');
-    if (viewport) viewport.scrollTop = session?.scrollTop ?? viewport.scrollHeight;
-  }
   renderTree();
 }
 
