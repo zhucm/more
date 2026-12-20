@@ -1,7 +1,8 @@
 # more
 
 more 是 Windows 和 macOS Intel 上的本地终端工作台。Windows 使用 PowerShell，macOS Intel 使用登录 zsh。左侧按项目组织会话，右侧可同时显示两个终端。
-<img width="1421" height="837" alt="more" src="https://github.com/user-attachments/assets/eb49323c-9e96-4a94-923d-6cf07617ca01" />
+<img width="1200" height="728" alt="image" src="https://github.com/user-attachments/assets/b102e183-f7f2-42f2-9cd9-656dc10f6039" />
+
 
 
 ## 使用
