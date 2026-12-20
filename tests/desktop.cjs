@@ -59,6 +59,10 @@ process.stdin.on('data', data => {
         title: '修复登录页样式并补充单元测试', titleKind: 'generated', lastPrompt: prompt,
         createdAt: Date.now(), updatedAt: Date.now(), isCustomTitle: false,
       }));
+      const wire = require('node:path').join(stateDir, 'agents', 'main');
+      require('node:fs').mkdirSync(wire, { recursive: true });
+      require('node:fs').writeFileSync(require('node:path').join(wire, 'wire.jsonl'),
+        JSON.stringify({ type: 'profile.bind', modelAlias: 'kimi-demo' }) + '\n');
       process.stdout.write('\x1b]0;' + '修复登录页样式并补充单元测试'.slice(0, 32) + '\x07');
       console.log('KIMI-TITLED');
     }
@@ -321,6 +325,41 @@ app.on('browser-window-created', (_event, window) => {
       }
       await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
       assert.ok(await run('!!document.querySelector(".agent-cards button[data-agent=claude]")'));
+      await waitFor('document.querySelectorAll(".map-list img").length === 9 && document.querySelector("#map-links").width > 300');
+      assert.equal(await run('document.querySelector(".map-list span").textContent'), projectName);
+      await click('#map-toggle');
+      assert.equal(await run('document.querySelector("#execution-map").offsetHeight'), 32);
+      await click('#map-toggle');
+      assert.ok(await run('document.querySelector("#execution-map").offsetHeight >= 160'));
+      assert.ok(await run(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const stats = document.querySelector('#map-stats');
+        const body = rect('#map-body');
+        const aligned = () => {
+          const graph = rect('#map-graph'), head = rect('#map-head');
+          return head.left === graph.left && head.bottom === graph.top &&
+            graph.height >= body.height - 28 && graph.bottom === rect('#map-grip').top;
+        };
+        const tiles = [...stats.children].map(tile => tile.getBoundingClientRect());
+        if (!aligned() || rect('#map-stats svg').width === 0 || rect('#map-stats dd').height < 16 ||
+            rect('#map-stats').right !== rect('#map-graph').left ||
+            tiles.length !== 5 || tiles[0].right !== tiles[2].right || tiles[0].bottom >= tiles[1].top ||
+            tiles[1].right >= tiles[2].left || tiles[2].bottom >= tiles[4].top || tiles[3].right >= tiles[4].left) return false;
+        // Reproduce a CSS-only update in a window opened before the dashboard existed.
+        stats.remove();
+        try {
+          return aligned() && rect('#map-graph').width === body.width;
+        } finally {
+          document.querySelector('#map-body').prepend(stats);
+        }
+      })()`), 'Dashboard and legacy layouts must keep the full graph below its headings');
+      const requestStats = () => run('[...document.querySelectorAll("#map-stats dd")].map(el => Number(el.textContent))');
+      assert.deepEqual(await requestStats(), [0, 0, 0, 0, 0]);
+      const hasInk = selector => `(() => {
+        const canvas = document.querySelector('${selector}');
+        return new Uint32Array(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.buffer).some(Boolean);
+      })()`;
+      await waitFor(hasInk('#map-links'));
       const unavailableCard = '.agent-cards button[data-agent=agy]:disabled';
       assert.ok(await run(`!!document.querySelector('${unavailableCard} img')`));
       await click(unavailableCard);
@@ -364,14 +403,22 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgba(0, 0, 0, 0)');
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      const beforeWait = await requestStats();
       await write(started[0], mac
         ? 'emitStatus blocked; sleep 1; emitStatus idle; sleep 2\r'
         : '& $emitStatus blocked; Start-Sleep -Seconds 1; & $emitStatus idle; Start-Sleep -Seconds 2\r');
       await waitFor('document.querySelector(".session-status").dataset.status === "waiting"');
+      assert.deepEqual(await requestStats(), [beforeWait[0] + 1, beforeWait[1], beforeWait[2], 1, 0]);
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(53, 224, 111)');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").animationName'), 'none');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(53, 224, 111)');
+      assert.deepEqual(await requestStats(), [beforeWait[0] + 1, beforeWait[1] + 1, beforeWait[2], 0, 0]);
+      const emit = mac ? 'emitStatus' : '& $emitStatus';
+      await write(started[0], ['working', 'working', 'blocked', 'working', 'error', 'error', 'idle']
+        .map(state => emit + ' ' + state).join('; ') + '\r');
+      await waitFor(async () => (await requestStats())[2] === beforeWait[2] + 1);
+      assert.deepEqual(await requestStats(), [beforeWait[0] + 2, beforeWait[1] + 1, beforeWait[2] + 1, 0, 0]);
       for (const agent of ['grok', 'deepseek']) {
         await write(started[0], mac ? agent + '() { sleep 2; }\r' : 'function ' + agent + ' { Start-Sleep -Seconds 2 }\r');
         await write(started[0], agent + '\r');
@@ -410,12 +457,17 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor('document.querySelector(".session-status").dataset.status === "running"');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE'));
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      assert.equal(await run('document.querySelectorAll(".map-list [data-state=running]").length'), 0);
+      const beforePrompt = await requestStats();
       const kimiPrompt = '请修复登录页面的样式问题并补充对应的单元测试代码保证整体覆盖率不低于百分之八十';
       const kimiTitle = '修复登录页样式并补充单元测试';
       await write(started[1], kimiPrompt + '\r');
       await waitFor('document.querySelector(".session-status").dataset.status === "running"');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").getPropertyValue("--running-border-color").trim()'), '#8ebdff');
       await waitFor(() => kimiOutput().includes('KIMI-TITLED'));
+      await waitFor('document.querySelectorAll(".map-list [data-state=running]").length === 3');
+      assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1], beforePrompt[2], 0, 1]);
+      await waitFor(hasInk('#map-flow'));
       await waitFor(`document.querySelector(".session-name").textContent === ${JSON.stringify(kimiTitle)}`);
       assert.ok(await run(`document.querySelector(".pane-title").textContent.endsWith(${JSON.stringify(kimiTitle)})`));
       await waitFor(() => {
@@ -425,8 +477,13 @@ app.on('browser-window-created', (_event, window) => {
       });
       await waitFor(() => kimiOutput().includes('KIMI-DONE'));
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
+      await waitFor('document.querySelectorAll(".map-list [data-state=returning]").length === 3');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE-AGAIN'));
+      await waitFor('!document.querySelector(".map-list [data-state=returning]")');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      await waitFor(`!!document.querySelector('[data-key="m:kimi-demo"]')`);
+      await waitFor('!' + hasInk('#map-flow'));
+      assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1] + 1, beforePrompt[2], 0, 0]);
       const promptMarkers = () => (kimiOutput().match(/\x1b\]633;A\x07/g) ?? []).length;
       const prompts = promptMarkers();
       await write(started[1], 'exit\r');

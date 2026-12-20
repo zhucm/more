@@ -4,6 +4,7 @@ import { copyFile, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { CodexSession, Project, TerminalEvent } from './bridge';
 import { agents, knownAgent, type Agent } from './agents';
+import { readAgentModel } from './agent-models';
 import { findAgentExecutable } from './agent-executable';
 import { findCodex, findLatestSession, listSessions, readRateLimits } from './codex';
 import { clipboardImages } from './clipboard-images';
@@ -182,6 +183,11 @@ function registerHandlers(settings: string) {
     storeHistory(project, history);
     return history;
   });
+  ipcMain.handle('terminal:model', (_event, id: string, agent: Agent, thread?: string) => {
+    const terminal = terminals.get(id);
+    if (!terminal || terminal.closing) return null;
+    return readAgentModel(agent, thread === terminal.threadId ? thread : undefined);
+  });
   ipcMain.handle('agent:available', () =>
     (Object.keys(agents) as Agent[]).filter(agent => findAgentExecutable(agent)));
   ipcMain.handle('agent:rate-limits', (_event, agent: string) => {
@@ -275,7 +281,8 @@ function registerHandlers(settings: string) {
   });
   ipcMain.on('terminal:write', (_event, id: string, data: string) => terminals.get(id)?.pty.write(data));
   ipcMain.on('terminal:resize', (_event, id: string, cols: number, rows: number) => {
-    if (validSize(cols, rows)) terminals.get(id)?.pty.resize(cols, rows);
+    const terminal = terminals.get(id);
+    if (terminal && !terminal.closing && validSize(cols, rows)) terminal.pty.resize(cols, rows);
   });
   ipcMain.handle('terminal:close', (_event, id: string) => closeTerminal(id));
 }

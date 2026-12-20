@@ -1,6 +1,7 @@
 ﻿import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import type { Bridge, CodexRateLimits, Project } from './bridge';
+import { createExecutionMap } from './execution-map';
+import type { AgentModel, Bridge, CodexRateLimits, Project } from './bridge';
 import { agents, knownAgent, type Agent } from './agents';
 
 declare const MORE_VERSION: string;
@@ -50,6 +51,8 @@ type Session = {
   unread: boolean;
   status: keyof typeof statusLabels;
   agent?: Agent;
+  model?: AgentModel;
+  interrupted?: boolean;
   runningCodex: boolean;
   hasCodexStatus: boolean;
   resumedId?: string;
@@ -57,6 +60,7 @@ type Session = {
   resumeConfirmed?: boolean;
 };
 const sessions = new Map<string, Session>();
+const executionMap = createExecutionMap(projects, sessions, selectSession);
 let activePane = 0;
 let usageAgent: Agent | undefined;
 let usageRequest = 0;
@@ -199,6 +203,7 @@ function renderEmptyPane(surface: HTMLElement, index: number) {
     surface.replaceChildren(empty);
 
     void api.availableAgents().then(available => {
+      executionMap.installed(available);
       status.textContent = available.length ? '' : '未检测到可用的 Agent CLI';
       return available;
     }).catch((): Agent[] => {
@@ -313,6 +318,7 @@ function selectSession(id: string) {
 }
 
 function renderTree() {
+  executionMap.update();
   const scrollTop = tree.scrollTop;
   const content = document.createDocumentFragment();
   if (!projects.length) {
@@ -530,6 +536,19 @@ async function openSession(id: string, agent: Agent) {
   let titleTimer: ReturnType<typeof setTimeout> | undefined;
   let titleRevision = 0;
   let commandRevision = 0;
+  let modelRevision = 0;
+  function refreshModel() {
+    const agent = session.agent;
+    if (agent !== 'codex' && agent !== 'kimi') return;
+    const revision = ++modelRevision;
+    const thread = session.threadId ?? (session.resumeAgent === agent ? session.resumedId : undefined);
+    void api.agentModel(id, agent, thread).then(model => {
+      if (revision !== modelRevision || session.exited || session.agent !== agent || !sessions.has(id)) return;
+      if (!model || (session.model?.source === '会话记录' && model.source === '配置默认')) return;
+      session.model = model;
+      executionMap.update();
+    }).catch(() => { /* Model metadata is optional. */ });
+  }
   let kimiTitle: string | undefined;
   let kimiTimer: ReturnType<typeof setTimeout> | undefined;
   let kimiRevision = 0;
@@ -548,6 +567,7 @@ async function openSession(id: string, agent: Agent) {
           return;
         }
         session.threadId = thread.id;
+        refreshModel();
         recordHistory(project, thread);
         if (session.manualName) saveAlias(project, thread.id, session.manualName);
         if (!session.manualName && !project.aliases?.[thread.id] && thread.name && session.name !== thread.name) {
@@ -570,6 +590,7 @@ async function openSession(id: string, agent: Agent) {
       void api.codexTitle(id, title).then(thread => {
         if (!thread || revision !== titleRevision || session.exited) return;
         session.threadId = thread.id;
+        refreshModel();
         recordHistory(project, thread);
         if (session.manualName) saveAlias(project, thread.id, session.manualName);
         if (!session.nameCustomized) {
@@ -613,6 +634,9 @@ async function openSession(id: string, agent: Agent) {
     const [marker, commandAgent] = signal.split(';');
     if (marker === 'C') {
       commandRevision++;
+      modelRevision++;
+      session.model = undefined;
+      session.interrupted = false;
       session.threadId = undefined;
       codexTitle = undefined;
       kimiTitle = undefined;
@@ -624,6 +648,9 @@ async function openSession(id: string, agent: Agent) {
       session.hasCodexStatus = false;
     } else if (signal === 'A') {
       commandRevision++;
+      modelRevision++;
+      session.model = undefined;
+      session.interrupted = false;
       session.threadId = undefined;
       codexTitle = undefined;
       checkCodexTitle();
@@ -665,7 +692,9 @@ async function openSession(id: string, agent: Agent) {
     const status = state ? statuses[state] : undefined;
     if (!status) return false;
     const firstCodexStatus = !session.hasCodexStatus;
+    const changed = session.status !== status || firstCodexStatus;
     session.status = status;
+    if (status === 'running') session.interrupted = false;
     session.hasCodexStatus = true;
     const agent = knownAgent(/(?:^|:)app=([a-z]+)(?::|$)/.exec(signal)?.[1]);
     if (session.resumedId && (!agent || agent === session.resumeAgent) && status !== 'error') {
@@ -674,15 +703,21 @@ async function openSession(id: string, agent: Agent) {
     }
     if (session.resumedId && status === 'error') resuming.delete(session.project.path);
     if (agent && agent !== session.agent) {
+      session.model = undefined;
       session.agent = agent;
       if (agent === 'codex') session.runningCodex = true;
       renderPanes();
     }
+    if (changed && status !== 'waiting') refreshModel();
     if (firstCodexStatus && (agent === 'codex' || (!agent && session.runningCodex))) checkCodexTitle();
     renderTree();
     return true;
   });
   terminal.onData(data => {
+    if (data === '\x03' && (session.status === 'running' || session.status === 'waiting')) {
+      session.interrupted = true;
+      executionMap.update();
+    }
     if (session.started && !session.exited) api.write(id, data);
   });
   terminal.onResize(({ cols, rows }) => {

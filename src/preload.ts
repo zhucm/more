@@ -9,6 +9,7 @@ const bridge: Bridge = {
   removeProject: path => ipcRenderer.invoke('projects:remove', path),
   latestSession: path => ipcRenderer.invoke('projects:latest-session', path),
   history: path => ipcRenderer.invoke('projects:history', path),
+  agentModel: (id, agent, thread) => ipcRenderer.invoke('terminal:model', id, agent, thread),
   availableAgents: () => ipcRenderer.invoke('agent:available'),
   rateLimits: agent => ipcRenderer.invoke('agent:rate-limits', agent),
   codexTitle: (id, title) => ipcRenderer.invoke('terminal:codex-title', id, title),

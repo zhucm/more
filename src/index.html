@@ -27,6 +27,28 @@
     <header class="toolbar">
       <div id="notice" role="status"></div>
     </header>
+    <section id="execution-map" aria-label="执行态势图">
+      <button id="map-toggle" aria-expanded="true" aria-controls="map-body">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1 10h4l3-7 3 12 2-5h4"/></svg>
+        执行态势图 <span id="map-counts"></span><span id="map-chevron">⌃</span>
+      </button>
+      <div id="map-body">
+        <dl id="map-stats" aria-label="本次运行的 Agent 请求统计" title="本次运行的 Agent 任务统计。执行中和等待为当前数量，中断或直接退出仅计入总请求。">
+          <div data-state="total"><dt><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h4l2-5 3 10 2-5h2"/></svg>总请求</dt><dd>0</dd></div>
+          <div data-state="returning"><dt><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8l4 4 8-8"/></svg>成功</dt><dd>0</dd></div>
+          <div data-state="error"><dt><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>失败</dt><dd>0</dd></div>
+          <div data-state="waiting"><dt><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v4l3 2M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></svg>等待</dt><dd>0</dd></div>
+          <div data-state="running"><dt><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2l9 6-9 6z"/></svg>执行中</dt><dd>0</dd></div>
+        </dl>
+        <div id="map-head"><span>项目</span><span>Agent</span><span>模型</span></div>
+        <div id="map-graph">
+          <canvas id="map-links"></canvas><canvas id="map-flow"></canvas>
+          <div class="map-list"></div><div class="map-list"></div><div class="map-list"></div>
+        </div>
+        <div id="map-grip" role="separator" aria-label="调整态势图高度" aria-orientation="horizontal" tabindex="0"></div>
+      </div>
+      <div id="map-menu" popover></div>
+    </section>
     <div id="workspace">
       <section class="pane" aria-label="左侧会话">
         <header class="pane-header"><button class="pane-title" type="button"></button><button class="rename" type="button" aria-label="重命名" title="重命名"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5Z"/><path d="m14.8 5.7 3.5 3.5"/></svg></button><button class="close" type="button" aria-label="退出会话" title="退出会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M14 8l4 4-4 4m4-4H9"/></svg></button></header>
