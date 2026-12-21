@@ -63,24 +63,38 @@ test('Kimi usage prefers the detailed five-hour window and converts monthly used
   assert.deepEqual(parseKimiRateLimits({
     limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', used: '88', remaining: '12' } }],
     usages: {
-      limit_5h: { used_ratio: 0 },
-      limit_month_code: { used_ratio: 0.25 },
+      limit_5h: { used_ratio: 0, reset_time: '2026-12-21T16:05:00Z' },
+      limit_month_code: { used_ratio: 0.25, reset_time: '2027-01-01T00:00:00+08:00' },
       limit_month_total: { used_ratio: 0.5 },
     },
-  }), { agent: 'kimi', fiveHour: 12, monthly: 75 });
-  assert.deepEqual(parseKimiRateLimits({ usages: { limit_5h: { used_ratio: 0.4 }, limit_month_total: { usedRatio: 30 } } }),
-    { agent: 'kimi', fiveHour: 60, monthly: 70 });
+  }), { agent: 'kimi', fiveHour: 12, monthly: 75, resetsAt: {
+    fiveHour: Date.UTC(2026, 11, 21, 16, 5),
+  } });
+  assert.deepEqual(parseKimiRateLimits({ usages: { limit_5h: { used_ratio: 0.4 }, limit_month_total: { usedRatio: 30, reset_time: '2027-01-01T00:00:00Z' } } }),
+    { agent: 'kimi', fiveHour: 60, monthly: 70, resetsAt: {} });
+});
+
+test('Kimi uses the 300-minute reset only, falling back to the 5h summary', () => {
+  const detail = { resetTime: '2026-12-21T16:05:00.123456Z' };
+  const payload = {
+    limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail }],
+    usages: { limit_5h: { reset_time: '2026-12-21T16:05:00Z' }, limit_month_code: { reset_time: '2027-01-01T00:00:00Z' } },
+  };
+  assert.deepEqual(parseKimiRateLimits(payload).resetsAt, { fiveHour: Date.UTC(2026, 11, 21, 16, 5, 0, 123) });
+  detail.resetTime = 'invalid';
+  assert.deepEqual(parseKimiRateLimits(payload).resetsAt, { fiveHour: Date.UTC(2026, 11, 21, 16, 5) });
 });
 
 test('Codex quota uses account windows regardless of their order or terminal settings', () => {
   const codex = {
-    primary: { usedPercent: 63, windowDurationMins: 10080 },
-    secondary: { usedPercent: 100, windowDurationMins: 300 },
+    primary: { usedPercent: 63, windowDurationMins: 10080, resetsAt: 1800000000 },
+    secondary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1799990000 },
   };
+  const resetsAt = { fiveHour: 1799990000000, weekly: 1800000000000 };
   assert.deepEqual(parseCodexRateLimits({ rateLimitsByLimitId: { codex }, rateLimits: { limitId: 'other' } }),
-    { agent: 'codex', fiveHour: 0, weekly: 37 });
+    { agent: 'codex', fiveHour: 0, weekly: 37, resetsAt });
   codex.secondary.usedPercent = 0;
-  assert.deepEqual(parseCodexRateLimits({ rateLimits: codex }), { agent: 'codex', fiveHour: 100, weekly: 37 });
+  assert.deepEqual(parseCodexRateLimits({ rateLimits: codex }), { agent: 'codex', fiveHour: 100, weekly: 37, resetsAt });
   assert.deepEqual(parseCodexRateLimits({ rateLimits: { limitId: 'other' } }), { agent: 'codex' });
 });
 

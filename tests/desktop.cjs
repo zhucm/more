@@ -171,6 +171,7 @@ dialog.showErrorBox = (title, message) => {
   app.exit(1);
 };
 const started = [];
+let finishHistory;
 let failedStart;
 let clipboardRequests = 0;
 let kimiUsageRequests = 0;
@@ -184,11 +185,12 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
     }));
   }
   if (stage === 'scroll' && channel === 'projects:history') {
-    return new Promise(resolve => setTimeout(() => resolve([
-      { id: 'scroll-history', name: 'Loaded history', agent: 'codex' },
-    ]), 1000));
+    return new Promise(resolve => {
+      finishHistory = () => resolve([{ id: 'scroll-history', name: 'Loaded history', agent: 'codex' }]);
+    });
   }
   if (channel === 'terminal:start') {
+    if (stage === 'scroll') return; // The scroll fixture uses virtual project paths.
     const launch = [args[1], args[2], args[5], args[6]];
     if (!failedStart) {
       failedStart = launch;
@@ -203,10 +205,12 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
   if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
     kimiUsageRequests++;
     if (kimiCompleted) return { agent: 'kimi', fiveHour: 0, monthly: 35 };
-    return kimiUsageRequests === 2 ? { agent: 'kimi', fiveHour: 64, monthly: 37 } : { agent: 'kimi' };
+    return kimiUsageRequests === 2 ? { agent: 'kimi', fiveHour: 64, monthly: 37,
+      resetsAt: { fiveHour: Date.UTC(2099, 0, 2, 16, 3), monthly: Date.UTC(2099, 0, 31, 16) } } : { agent: 'kimi' };
   }
   if (channel === 'agent:rate-limits' && args[1] === 'codex') {
-    return codexRecovered ? { agent: 'codex', fiveHour: 81, weekly: 36 } : { agent: 'codex', fiveHour: 0, weekly: 37 };
+    return codexRecovered ? { agent: 'codex', fiveHour: 81, weekly: 36,
+      resetsAt: { fiveHour: Date.UTC(2099, 0, 2, 4, 5), weekly: Date.UTC(2099, 0, 7, 17, 6) } } : { agent: 'codex', fiveHour: 0, weekly: 37 };
   }
   if (mac && channel === 'terminal:clipboard-images') {
     return [
@@ -279,8 +283,18 @@ app.on('browser-window-created', (_event, window) => {
         await click('#tree details:last-child summary');
         await waitFor('document.querySelector("#tree details:last-child .sessions")?.textContent.includes("正在加载历史会话")');
         assert.equal(await run('document.querySelector("#tree").scrollTop'), scrollTop);
+        await click('.empty-projects label:last-child');
+        await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
+        await click('.agent-cards button[data-agent=gemini]');
+        const rows = '#tree details:last-child .sessions';
+        assert.equal(await run(`document.querySelector('${rows}').firstElementChild.textContent`), '正在加载历史会话…');
+        assert.ok(await run(`!!document.querySelector('${rows} > span + .session-entry')`));
+        // Selecting the new session scrolls it into view before history finishes.
+        const selectedScrollTop = await run('document.querySelector("#tree").scrollTop');
+        finishHistory();
         await waitFor('document.querySelector("#tree details:last-child .resume-session")?.textContent.includes("Loaded history")');
-        assert.equal(await run('document.querySelector("#tree").scrollTop'), scrollTop);
+        assert.ok(await run(`!!document.querySelector('${rows} > .session-entry:first-child + .resume-session')`));
+        assert.equal(await run('document.querySelector("#tree").scrollTop'), selectedScrollTop);
         console.log('Project tree scroll position survives expansion and history loading.');
         window.close();
         return;
@@ -315,6 +329,10 @@ app.on('browser-window-created', (_event, window) => {
         await run(`[...document.querySelectorAll('.resume-session')].find(item => item.textContent.startsWith(${JSON.stringify(kimiHistory.name)})).click()`);
         await waitFor(() => started.length === 2 && shellOutput.get(started[1])?.includes('RESUMED-KIMI ' + kimiHistory.id));
         await waitFor('document.querySelector(".session-name img[data-agent=kimi]")?.naturalWidth > 0');
+        assert.ok(await run(`(() => {
+          const icons = [document.querySelector('#usage-agent-icon'), document.querySelector('.session-name img[data-agent=kimi]')];
+          return icons.every(img => img?.naturalWidth > 0 && img.src.endsWith('/agent-icons/map/kimi-color.svg'));
+        })()`), 'Sidebar and status bar Kimi icons must use the light SVG');
         await run(`[...document.querySelectorAll('.session-entry')].find(item => item.textContent.startsWith('Restored live title')).click()`);
         if (mac) {
           const paste = text => run(`(() => {
@@ -355,6 +373,17 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
       assert.ok(await run('!!document.querySelector(".agent-cards button[data-agent=claude]")'));
       await waitFor('document.querySelectorAll(".map-list img").length === 9 && document.querySelector("#map-links").width > 300');
+      assert.ok(await run(`[...document.querySelectorAll('.map-list i')].every(icon =>
+        getComputedStyle(icon).borderTopWidth === '2px')`), 'All map icon borders must match the quota warning width');
+      assert.match(await run('getComputedStyle(document.querySelector("#map-graph")).backgroundImage'),
+        /radial-gradient\(circle, rgb\(170, 178, 186\) 0%,.*rgb\(13, 21, 32\) 38%, rgb\(13, 21, 32\) 100%\)/);
+      await waitFor('[...document.querySelectorAll(".agent-cards img")].every(img => img.complete)');
+      assert.ok(await run(`(() => {
+        const cards = [...document.querySelectorAll('.agent-cards img')];
+        const logos = new Map([...document.querySelectorAll('.map-list img')].map(img => [img.alt, img.src]));
+        return cards.length === logos.size && cards.every(img =>
+          img.naturalWidth > 0 && img.src === logos.get(img.title) && getComputedStyle(img).filter === 'none');
+      })()`), 'All startup cards must display the same light SVGs as the map without recoloring them');
       assert.equal(await run('document.querySelector(".map-list span").textContent'), projectName);
       await click('#map-toggle');
       assert.equal(await run('document.querySelector("#execution-map").offsetHeight'), 32);
@@ -450,6 +479,8 @@ app.on('browser-window-created', (_event, window) => {
       assert.deepEqual(await requestStats(), [beforeWait[0] + 1, beforeWait[1] + 1, beforeWait[2], 0, 0]);
       await waitFor('document.querySelector("[data-window=weekly] .usage-percent").textContent === "36%"');
       await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "81%"');
+      const resetTimes = () => run('[...document.querySelectorAll(".usage-reset")].map(el => el.textContent)');
+      assert.deepEqual(await resetTimes(), ['12:05', '01/08 01:06']);
       const emit = mac ? 'emitStatus' : '& $emitStatus';
       await write(started[0], ['working', 'working', 'blocked', 'working', 'error', 'error', 'idle']
         .map(state => emit + ' ' + state).join('; ') + '\r');
@@ -487,6 +518,7 @@ app.on('browser-window-created', (_event, window) => {
       assert.match(await run('document.querySelector(".session-name").textContent'), /^Kimi 2$/);
       await waitFor('document.querySelector("[data-window=weekly] .usage-label").textContent === "Monthly"');
       await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "不可用"');
+      assert.deepEqual(await resetTimes(), ['', '']);
       await click('.session-entry');
       await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "64%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "37%"');
       await click('.session-entry');
@@ -494,6 +526,20 @@ app.on('browser-window-created', (_event, window) => {
       await new Promise(resolve => setTimeout(resolve, 100));
       assert.equal(await run('document.querySelector("[data-window=fiveHour] .usage-percent").textContent'), '64%');
       assert.equal(await run('document.querySelector("[data-window=weekly] .usage-percent").textContent'), '37%');
+      assert.deepEqual(await resetTimes(), ['00:03', '']);
+      assert.ok(await run(`(() => {
+        const values = document.querySelector('#usage-values');
+        const meters = [...values.querySelectorAll('.usage-meter')];
+        const fits = () => values.scrollWidth <= values.clientWidth &&
+          meters.every(el => el.scrollWidth <= el.clientWidth && el.querySelector('.usage-track').offsetWidth >= 12);
+        if (!fits() || meters[0].offsetTop !== meters[1].offsetTop) return false;
+        document.body.style.setProperty('--sidebar-width', '175px');
+        try {
+          return fits() && meters[0].offsetTop < meters[1].offsetTop;
+        } finally {
+          document.body.style.removeProperty('--sidebar-width');
+        }
+      })()`), 'Reset times and bars must fit both default and narrow sidebars');
       assert.ok(await run('document.querySelector(".session-name img[data-agent=kimi]")?.naturalWidth > 0 && document.querySelector(".pane-title img[data-agent=kimi]")?.naturalWidth > 0'));
       await waitFor('document.querySelector(".session-status").dataset.status === "running"');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE'));
@@ -538,10 +584,25 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor('document.querySelectorAll(".map-list [data-state=returning]").length === 3');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE-AGAIN'));
       await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "0%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "35%"');
+      assert.equal(await run('getComputedStyle(document.querySelector("[data-window=fiveHour] .usage-percent")).color'), 'rgb(255, 59, 48)');
+      assert.deepEqual(await resetTimes(), ['', '']);
       await waitFor('!document.querySelector(".map-list [data-state=returning]")');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       await waitFor(`!!document.querySelector('[data-key="m:kimi-demo"]')`);
       await waitFor('!!document.querySelector(\'[data-key="m:kimi-demo"][data-finished]\')');
+      assert.ok(await run(`(() => {
+        const icons = [...document.querySelectorAll('.map-list [data-finished] i')];
+        return icons.length === 3 && icons.every(icon => {
+          const row = icon.closest('button');
+          const quota = row.dataset.quota;
+          delete row.dataset.quota;
+          try {
+            return getComputedStyle(icon).borderTopColor === 'rgb(57, 255, 182)';
+          } finally {
+            if (quota) row.dataset.quota = quota;
+          }
+        });
+      })()`), 'Finished task circles must use the same green as the completed route');
       await waitFor(`(() => {
         const canvas = document.querySelector('#map-flow');
         const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -567,6 +628,7 @@ app.on('browser-window-created', (_event, window) => {
         return false;
       })()`);
       await waitFor('document.querySelector(".pane.active .xterm-rows").textContent.includes("历史回复：K3.1 Pro thinking: low [1 task running]")');
+      await waitFor(() => kimiOutput().includes('KIMI-BACKGROUND-DONE'));
       assert.equal(await run('document.querySelectorAll(".map-list [data-state=background]").length'), 0);
       await write(started[1], '启动内部后台任务\r');
       await waitFor('document.querySelectorAll(".map-list [data-state=background]").length === 3');

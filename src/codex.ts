@@ -193,11 +193,13 @@ export async function listSessions(executable: string, cwd: string): Promise<Cod
 export function parseCodexRateLimits(result: any): CodexRateLimits {
   const limits = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
   if (!limits || (limits.limitId && limits.limitId !== 'codex')) return { agent: 'codex' };
-  const remaining = (minutes: number) => {
+  const resetsAt: NonNullable<CodexRateLimits['resetsAt']> = {};
+  const remaining = (minutes: number, key: 'fiveHour' | 'weekly') => {
     const window = [limits.primary, limits.secondary].find(item => item?.windowDurationMins === minutes);
+    if (Number.isFinite(window?.resetsAt)) resetsAt[key] = window.resetsAt * 1000;
     return Number.isFinite(window?.usedPercent) ? Math.max(0, Math.min(100, 100 - window.usedPercent)) : undefined;
   };
-  return { agent: 'codex', fiveHour: remaining(300), weekly: remaining(10080) };
+  return { agent: 'codex', fiveHour: remaining(300, 'fiveHour'), weekly: remaining(10080, 'weekly'), resetsAt };
 }
 
 let pendingUsage: Promise<CodexRateLimits> | undefined;

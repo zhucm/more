@@ -2,7 +2,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { createExecutionMap } from './execution-map';
 import type { AgentModel, Bridge, CodexRateLimits, Project } from './bridge';
-import { agents, knownAgent, type Agent } from './agents';
+import { agents, knownAgent, lightAgentLogo, type Agent } from './agents';
 
 declare const MORE_VERSION: string;
 
@@ -66,6 +66,10 @@ let activePane = 0;
 let usageAgent: Agent | undefined;
 let usageRequest = 0;
 const usageCache = new Map<Agent, CodexRateLimits>();
+const resetTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 let usageTimer: number | undefined;
 let split = false;
 let leftPaneShare = 50;
@@ -160,13 +164,13 @@ splitDivider.onkeydown = event => {
   resizeSplit(leftPaneShare + (event.key === 'ArrowLeft' ? -5 : 5));
 };
 
-function agentIcon(agent: Agent) {
+function agentIcon(agent: Agent, placement: 'inline' | 'card' | 'sidebar' = 'inline') {
   const { name, logo } = agents[agent];
   const element = document.createElement('img');
   element.className = 'agent-icon';
   element.dataset.agent = agent;
-  element.src = 'agent-icons/' + logo;
-  element.alt = name;
+  element.src = placement === 'inline' ? 'agent-icons/' + logo : lightAgentLogo(agent);
+  element.alt = placement === 'card' ? '' : name;
   element.title = name;
   return element;
 }
@@ -217,8 +221,7 @@ function renderEmptyPane(surface: HTMLElement, index: number) {
         card.type = 'button';
         card.dataset.agent = agent;
         card.disabled = !available.includes(agent);
-        const icon = agentIcon(agent);
-        icon.alt = '';
+        const icon = agentIcon(agent, 'card');
         const label = document.createElement('span');
         label.textContent = agents[agent].name;
         card.append(icon, label);
@@ -417,11 +420,6 @@ function renderTree() {
     create.onclick = () => void chooseAgent(project, create).catch(showError);
     const items = document.createElement('div');
     items.className = 'sessions';
-    if (loadingHistory.has(project.path)) {
-      const loading = document.createElement('span');
-      loading.textContent = '正在加载历史会话…';
-      items.append(loading);
-    }
     const projectSessions = [...sessions].filter(([, session]) => session.project.path === project.path);
     function sessionButton(id: string, session: Session) {
       const button = document.createElement('button');
@@ -433,7 +431,7 @@ function renderTree() {
       label.title = label.textContent;
       button.title = label.textContent;
       button.dataset.visible = String(assignments.includes(id));
-      if (session.agent) label.prepend(agentIcon(session.agent));
+      if (session.agent) label.prepend(agentIcon(session.agent, 'sidebar'));
       if (session.unread) {
         button.dataset.unread = 'true';
       }
@@ -465,7 +463,7 @@ function renderTree() {
       const historyName = project.aliases?.[history.id] ?? history.name ?? agents[history.agent ?? 'codex'].name;
       name.title = historyName;
       resume.title = historyName;
-      name.append(agentIcon(history.agent ?? 'codex'), document.createTextNode(historyName));
+      name.append(agentIcon(history.agent ?? 'codex', 'sidebar'), document.createTextNode(historyName));
       const time = document.createElement('time');
       time.className = 'history-time';
       const updatedAt = history.updatedAt ? new Date(history.updatedAt) : undefined;
@@ -499,6 +497,11 @@ function renderTree() {
       const button = sessionButton(id, session);
       if (session.resumedId) items.append(button);
       else items.prepend(button);
+    }
+    if (loadingHistory.has(project.path)) {
+      const loading = document.createElement('span');
+      loading.textContent = '正在加载历史会话…';
+      items.prepend(loading);
     }
     group.append(title, projectLocation, create, remove, items);
     content.append(group);
@@ -1091,8 +1094,8 @@ function updateUsageAgent(agent?: Agent, refresh = false) {
   usageAgentIcon.hidden = !known;
   usageValues.hidden = !known;
   if (known) {
-    const { name, logo } = agents[known];
-    usageAgentIcon.src = `agent-icons/${logo}`;
+    const { name } = agents[known];
+    usageAgentIcon.src = lightAgentLogo(known);
     usageAgentIcon.alt = name;
     usageAgentIcon.title = `${name} 余量`;
     document.querySelector<HTMLElement>('#usage-status')!.setAttribute('aria-label', `${name} 余量`);
@@ -1107,6 +1110,7 @@ function updateUsageAgent(agent?: Agent, refresh = false) {
     element.querySelector<HTMLElement>('.usage-track')!.removeAttribute('aria-valuenow');
     element.querySelector<HTMLElement>('.usage-percent')!.textContent = '--';
     element.querySelector<HTMLElement>('.usage-percent')!.style.color = '';
+    element.querySelector<HTMLElement>('.usage-reset')!.textContent = '';
   });
   if (!known) return;
   const cached = usageCache.get(known);
@@ -1146,6 +1150,16 @@ function renderRateLimits(agent: Agent, limits?: CodexRateLimits, stale = false)
     const fill = element.querySelector<HTMLElement>('.usage-fill')!;
     const percent = element.querySelector<HTMLElement>('.usage-percent')!;
     const value = limits?.[key];
+    const reset = element.querySelector<HTMLElement>('.usage-reset')!;
+    const timestamp = new Date(key === 'monthly' ? 0 : limits?.resetsAt?.[key] ?? 0);
+    if (value !== undefined && timestamp.getTime() > Date.now()) {
+      const full = resetTimeFormat.format(timestamp);
+      reset.textContent = key === 'weekly' ? full.slice(5) : full.slice(-5);
+      reset.title = `下次重置时间（北京时间）${full}`;
+    } else {
+      reset.textContent = '';
+      reset.removeAttribute('title');
+    }
     if (value === undefined) {
       fill.style.width = '0%';
       fill.style.backgroundColor = '';
@@ -1156,7 +1170,7 @@ function renderRateLimits(agent: Agent, limits?: CodexRateLimits, stale = false)
       const remaining = Math.max(0, Math.min(100, value));
       const ratio = remaining / 100;
       const green = [34, 197, 94];
-      const darkRed = [127, 29, 29];
+      const darkRed = [255, 59, 48];
       const color = green.map((channel, index) =>
         Math.round(darkRed[index] + (channel - darkRed[index]) * ratio));
       const colorValue = `rgb(${color.join(', ')})`;

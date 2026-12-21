@@ -102,10 +102,14 @@ export function parseKimiRateLimits(payload: any): CodexRateLimits {
   const fiveHourDetail = payload?.limits?.find((item: any) =>
     item?.window?.duration === 300 && item?.window?.timeUnit === 'TIME_UNIT_MINUTE')?.detail;
   const monthly = payload?.usages?.limit_month_code ?? payload?.usages?.limit_month_total;
+  const fiveHour = payload?.usages?.limit_5h;
+  const detailReset = Date.parse(fiveHourDetail?.resetTime);
+  const shortReset = Number.isFinite(detailReset) ? detailReset : Date.parse(fiveHour?.reset_time);
   return {
     agent: 'kimi',
-    fiveHour: remainingAmount(fiveHourDetail) ?? remainingRatio(payload?.usages?.limit_5h),
+    fiveHour: remainingAmount(fiveHourDetail) ?? remainingRatio(fiveHour),
     monthly: remainingRatio(monthly),
+    resetsAt: Number.isFinite(shortReset) ? { fiveHour: shortReset } : {},
   };
 }
 

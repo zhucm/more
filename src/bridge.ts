@@ -20,6 +20,7 @@ export interface CodexRateLimits {
   fiveHour?: number;
   weekly?: number;
   monthly?: number;
+  resetsAt?: Partial<Record<'fiveHour' | 'weekly', number>>; // Unix milliseconds
 }
 
 export type TerminalEvent =

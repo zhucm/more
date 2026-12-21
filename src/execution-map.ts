@@ -1,4 +1,4 @@
-import { agents, type Agent } from './agents';
+import { agents, lightAgentLogo, type Agent } from './agents';
 import type { AgentModel, CodexRateLimits, Project } from './bridge';
 import { createAnimation, returnTime, type Point, type Route } from './execution-animation';
 
@@ -161,7 +161,7 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
         if (period === 0) button.dataset.quota = 'period';
         else if (agentLimits?.fiveHour === 0) button.dataset.quota = 'fiveHour';
         const img = document.createElement('img');
-        img.src = 'agent-icons/map/' + agents[agent].logo;
+        img.src = lightAgentLogo(agent);
         img.alt = label;
         icon.append(img);
         if (!available.includes(agent) && !linked.length) button.className = 'absent';

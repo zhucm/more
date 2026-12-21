@@ -12,6 +12,10 @@ export const agents = {
 
 export type Agent = keyof typeof agents;
 
+export function lightAgentLogo(agent: Agent) {
+  return 'agent-icons/map/' + agents[agent].logo;
+}
+
 export function knownAgent(value: string | undefined): Agent | undefined {
   return value && Object.hasOwn(agents, value) ? value as Agent : undefined;
 }
