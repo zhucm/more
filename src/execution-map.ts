@@ -26,6 +26,11 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   let total = 0, succeeded = 0, failed = 0;
   const failures: (Task & { at: number })[] = [];
   const menu = root.querySelector<HTMLElement>('#map-menu')!;
+  const tooltip = document.createElement('div');
+  tooltip.id = 'agent-tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  document.body.append(tooltip);
   const failedStat = root.querySelector<HTMLElement>('#map-stats [data-state=error]')!;
   const lists = Array.from(graph.querySelectorAll<HTMLElement>('.map-list'));
   const overlay = graph.querySelector<HTMLCanvasElement>('#map-flow')!;
@@ -142,6 +147,18 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   for (const list of lists) list.onscroll = schedule;
   new ResizeObserver(schedule).observe(graph);
 
+  function showAgentTooltip(button: HTMLElement, label: string) {
+    tooltip.textContent = label;
+    tooltip.hidden = false;
+    const bounds = button.getBoundingClientRect();
+    const left = Math.max(4, Math.min(bounds.left + (bounds.width - tooltip.offsetWidth) / 2,
+      innerWidth - tooltip.offsetWidth - 4));
+    const below = bounds.bottom + 6;
+    const top = below + tooltip.offsetHeight <= innerHeight ? below : bounds.top - tooltip.offsetHeight - 6;
+    tooltip.style.left = left + 'px';
+    tooltip.style.top = Math.max(4, top) + 'px';
+  }
+
   function renderRows(list: HTMLElement, rows: Row[]) {
     const scroll = list.scrollTop;
     const content = document.createDocumentFragment();
@@ -180,17 +197,28 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
         badge.textContent = '×' + active.length;
         button.append(badge);
       }
-      button.title = [hint, ...linked.map(t => t.description)].join('\n');
+      const description = [hint, ...linked.map(t => t.description)].join('\n');
+      if (agent) button.setAttribute('aria-label', description);
+      else button.title = description;
       button.tabIndex = linked.length ? 0 : -1;
       if (linked.length) {
         button.dataset.live = '';
         button.onclick = e => choose(state === 'waiting' ? linked.filter(t => t.state === state)
           : active.length ? active : linked, e.clientX, e.clientY);
       }
-      button.onpointerenter = () => { hover = key; schedule(); };
-      button.onpointerleave = () => { hover = undefined; schedule(); };
+      button.onpointerenter = () => {
+        hover = key;
+        if (agent) showAgentTooltip(button, label);
+        schedule();
+      };
+      button.onpointerleave = () => {
+        hover = undefined;
+        tooltip.hidden = true;
+        schedule();
+      };
       content.append(button);
     }
+    tooltip.hidden = true;
     list.replaceChildren(content);
     list.scrollTop = scroll;
   }

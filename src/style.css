@@ -439,10 +439,15 @@ dialog::backdrop { background: #0008; }
 }
 .map-list:first-of-type button { justify-content: flex-end; padding-right: 8px; }
 .map-list:first-of-type button span { flex: 0 0 5em; text-align: left; }
-.map-list button:hover { background: #22334c88; }
 .map-list button[data-live] { cursor: pointer; }
+.map-list button:hover i { filter: brightness(1.3); }
 .map-list button span { overflow: hidden; text-overflow: ellipsis; }
 .map-list button small { color: #829ab5; font-size: 10px; }
+#agent-tooltip {
+  position: fixed; z-index: 1000; padding: 4px 7px; pointer-events: none;
+  color: #edf7ff; background: #152131; border: 1px solid #364962; border-radius: 4px;
+  box-shadow: 0 3px 10px #0006; font-size: 12px; white-space: nowrap;
+}
 .map-list i {
   display: grid; place-items: center; flex: none; width: 10px; height: 10px;
   border-radius: 50%; border: 2px solid #58728f; background: #101b28;
@@ -450,7 +455,7 @@ dialog::backdrop { background: #0008; }
 .map-list:nth-of-type(2) button { justify-content: center; position: relative; }
 .map-list:nth-of-type(2) i { width: min(28px, var(--row) - 2px); height: min(28px, var(--row) - 2px); }
 .map-list img { width: 72%; height: 72%; opacity: .85; }
-.map-list .absent img { filter: grayscale(1); opacity: .42; }
+.map-list .absent img { filter: brightness(0) invert(45%); opacity: .42; }
 .map-list .absent i { border-color: #354156; }
 .map-list button[data-state] img { opacity: 1; filter: none; }
 .map-list b { color: var(--signal); font-size: 10px; }

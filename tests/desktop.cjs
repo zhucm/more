@@ -377,6 +377,11 @@ app.on('browser-window-created', (_event, window) => {
         getComputedStyle(icon).borderTopWidth === '2px')`), 'All map icon borders must match the quota warning width');
       assert.match(await run('getComputedStyle(document.querySelector("#map-graph")).backgroundImage'),
         /radial-gradient\(circle, rgb\(170, 178, 186\) 0%,.*rgb\(13, 21, 32\) 38%, rgb\(13, 21, 32\) 100%\)/);
+      assert.ok(await run(`(() => {
+        const icons = [...document.querySelectorAll('.map-list .absent img')];
+        return icons.length > 0 && icons.every(img =>
+          getComputedStyle(img).filter.startsWith('brightness(0)') && getComputedStyle(img).opacity === '0.42');
+      })()`), 'Unavailable map icons must use the same neutral brightness');
       await waitFor('[...document.querySelectorAll(".agent-cards img")].every(img => img.complete)');
       assert.ok(await run(`(() => {
         const cards = [...document.querySelectorAll('.agent-cards img')];
@@ -384,6 +389,18 @@ app.on('browser-window-created', (_event, window) => {
         return cards.length === logos.size && cards.every(img =>
           img.naturalWidth > 0 && img.src === logos.get(img.title) && getComputedStyle(img).filter === 'none');
       })()`), 'All startup cards must display the same light SVGs as the map without recoloring them');
+      const hoverPoint = await run(`(() => {
+        const rect = document.querySelector('[data-key="a:codex"] i').getBoundingClientRect();
+        return { x: Math.floor(rect.x + rect.width / 2), y: Math.floor(rect.y + rect.height / 2) };
+      })()`);
+      window.webContents.sendInputEvent({ type: 'mouseMove', ...hoverPoint });
+      await waitFor('getComputedStyle(document.querySelector(\'[data-key="a:codex"] i\')).filter === "brightness(1.3)"');
+      assert.ok(await run(`(() => {
+        const tooltip = document.querySelector('#agent-tooltip');
+        return !tooltip.hidden && tooltip.textContent === 'Codex' && document.querySelector('[data-key="a:codex"]').title === '';
+      })()`), 'Agent names must appear immediately without a delayed native title');
+      window.webContents.sendInputEvent({ type: 'mouseMove', x: 0, y: 0 });
+      await waitFor('document.querySelector("#agent-tooltip").hidden');
       assert.equal(await run('document.querySelector(".map-list span").textContent'), projectName);
       await click('#map-toggle');
       assert.equal(await run('document.querySelector("#execution-map").offsetHeight'), 32);
