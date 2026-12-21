@@ -1,16 +1,16 @@
 import { agents, type Agent } from './agents';
-import type { AgentModel, Project } from './bridge';
+import type { AgentModel, CodexRateLimits, Project } from './bridge';
 import { createAnimation, returnTime, type Point, type Route } from './execution-animation';
 
 const examples: Record<Agent, string> = {
   codex: 'GPT', kimi: 'Kimi', claude: 'Claude Sonnet', grok: 'Grok', deepseek: 'DeepSeek',
   gemini: 'Gemini Pro', agy: 'Gemini Pro', copilot: 'GPT', opencode: 'Claude Sonnet',
 };
-const activeStates = ['waiting', 'error', 'running', 'returning'];
+const activeStates = ['waiting', 'error', 'running', 'returning', 'background'];
 const labels = { running: '执行中', waiting: '等待', error: '失败', ready: '就绪', complete: '完成' };
 type Session = {
   project: Project; name: string; agent?: Agent; status: keyof typeof labels;
-  exited: boolean; model?: AgentModel; interrupted?: boolean; hasCodexStatus: boolean;
+  exited: boolean; model?: AgentModel; interrupted?: boolean; hasCodexStatus: boolean; backgroundTasks: number;
 };
 type Task = Route & { description: string; model: string; source: string };
 type Row = { key: string; label: string; hint: string; agent?: Agent; source?: string };
@@ -24,14 +24,18 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   const counts = root.querySelector<HTMLElement>('#map-counts')!;
   const stats = root.querySelectorAll<HTMLElement>('#map-stats dd');
   let total = 0, succeeded = 0, failed = 0;
+  const failures: (Task & { at: number })[] = [];
   const menu = root.querySelector<HTMLElement>('#map-menu')!;
+  const failedStat = root.querySelector<HTMLElement>('#map-stats [data-state=error]')!;
   const lists = Array.from(graph.querySelectorAll<HTMLElement>('.map-list'));
   const overlay = graph.querySelector<HTMLCanvasElement>('#map-flow')!;
   const animation = createAnimation(graph.querySelector('#map-links')!, overlay);
   const all = Object.keys(agents) as Agent[];
   let available: Agent[] = [], tasks: Task[] = [], hover: string | undefined;
+  const limits = new Map<Agent, CodexRateLimits>();
   let previous = new Map<string, Task>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setInterval> | undefined;
   let pending = 0, signature = '';
   const visible = () => !body.hidden && !document.hidden;
 
@@ -54,6 +58,43 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
     menu.style.left = Math.min(x, innerWidth - menu.offsetWidth) + 'px';
     menu.style.top = Math.min(y, innerHeight - menu.offsetHeight) + 'px';
   }
+  function showFailures(x?: number, y?: number) {
+    if (!failures.length) return;
+    menu.replaceChildren();
+    const heading = document.createElement('strong');
+    heading.textContent = `失败任务（${failures.length}）`;
+    menu.append(heading);
+    for (const failure of failures) {
+      const button = document.createElement('button');
+      const time = document.createElement('time');
+      time.textContent = new Date(failure.at).toLocaleTimeString('zh-CN', { hour12: false });
+      const description = document.createElement('span');
+      description.textContent = failure.description;
+      description.title = failure.description;
+      button.append(time, description);
+      button.disabled = !sessions.has(failure.id);
+      button.onclick = () => {
+        menu.hidePopover();
+        if (sessions.has(failure.id)) select(failure.id);
+      };
+      menu.append(button);
+    }
+    menu.classList.add('failure-list');
+    menu.showPopover();
+    const bounds = menu.getBoundingClientRect();
+    menu.style.left = Math.max(0, Math.min(x ?? bounds.left, innerWidth - bounds.width)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y ?? bounds.top, innerHeight - bounds.height)) + 'px';
+  }
+  failedStat.onclick = e => showFailures(e.clientX, e.clientY);
+  failedStat.onkeydown = e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    const bounds = failedStat.getBoundingClientRect();
+    showFailures(bounds.left, bounds.bottom);
+  };
+  menu.addEventListener('beforetoggle', () => {
+    if (menu.matches(':popover-open')) menu.classList.remove('failure-list');
+  });
   overlay.onpointermove = e => {
     overlay.style.cursor = animation.hit(e.offsetX, e.offsetY).length ? 'pointer' : '';
   };
@@ -76,8 +117,10 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       rows.forEach((row, i) => {
         const y = first + i * size;
         if (y >= 0 && y <= bounds.height) points.set(row.dataset.key!, { x, y });
-        else if (row.dataset.state) {
-          if (y < 0) above++; else below++;
+        else if (row.dataset.state || row.dataset.finished) {
+          if (row.dataset.state) {
+            if (y < 0) above++; else below++;
+          }
           points.set(row.dataset.key!, { x, y: y < 0 ? 1 : bounds.height - 1 });
         }
       });
@@ -85,10 +128,16 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       header.textContent = ['项目', 'Agent', '模型'][column] + (above ? ' ↑' + above : '') + (below ? ' ↓' + below : '');
       return points;
     });
-    animation.layout(columns, tasks.filter(t => activeStates.includes(t.state) && t.keys.length === 3), hover);
+    animation.layout(columns, tasks.filter(t => (activeStates.includes(t.state) || t.state === 'finished') && t.keys.length === 3), hover);
   }
   function schedule() {
     if (!pending && visible()) pending = requestAnimationFrame(layout);
+  }
+  function recoverAnimation() {
+    if (performance.now() - animation.lastDraw() < 1000 || !visible()) return;
+    // A lost layout callback can also leave schedule() blocked.
+    cancelAnimationFrame(pending);
+    layout();
   }
   for (const list of lists) list.onscroll = schedule;
   new ResizeObserver(schedule).observe(graph);
@@ -103,11 +152,16 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       const active = linked.filter(t => activeStates.includes(t.state));
       const state = activeStates.find(s => active.some(t => t.state === s));
       if (state) button.dataset.state = state;
+      else if (linked.some(t => t.state === 'finished')) button.dataset.finished = 'true';
       const icon = document.createElement('i');
       button.append(icon);
       if (agent) {
+        const agentLimits = limits.get(agent);
+        const period = agent === 'kimi' ? agentLimits?.monthly : agentLimits?.weekly;
+        if (period === 0) button.dataset.quota = 'period';
+        else if (agentLimits?.fiveHour === 0) button.dataset.quota = 'fiveHour';
         const img = document.createElement('img');
-        img.src = 'agent-icons/' + agents[agent].logo;
+        img.src = 'agent-icons/map/' + agents[agent].logo;
         img.alt = label;
         icon.append(img);
         if (!available.includes(agent) && !linked.length) button.className = 'absent';
@@ -162,29 +216,50 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
         if (pending && (state === 'complete' || state === 'ready')) succeeded++;
         if (pending && state === 'error') failed++;
       }
-      if (agent && old?.keys[1] === keys[1] && !s.interrupted && visible() &&
+      if (agent && old?.keys[1] === keys[1] && !s.interrupted &&
           (state === 'complete' || state === 'ready') &&
-          (old.state === 'running' || old.state === 'returning' && now < old.since + returnTime)) {
-        state = 'returning';
+          (old.state === 'running' || old.state === 'waiting' || old.state === 'returning' || old.state === 'finished')) {
+        const returning = old.state === 'running' || old.state === 'returning' && now < old.since + returnTime;
+        state = visible() && returning ? 'returning' : 'finished';
+      }
+      if (agent && s.backgroundTasks > 0 && (state === 'ready' || state === 'complete' || state === 'finished')) {
+        state = 'background';
       }
       const since = old?.state === state ? old.since : now;
       if (state === 'returning') timeout = Math.min(timeout, since + returnTime - now);
       const description = [s.project.name, s.name, agent && agents[agent].name,
-        agent && model, source, labels[s.status]].filter(Boolean).join(' · ');
-      next.set(id, { id, keys, state, since, description, model, source });
+        agent && model, source, state === 'background' ? '后台执行' : labels[s.status]].filter(Boolean).join(' · ');
+      const runningNow = state === 'running' || state === 'waiting' || state === 'returning' || state === 'background';
+      const background = Boolean(agent && old?.background || agent && !visible() && runningNow) && !(visible() && runningNow);
+      const task = { id, keys, state, since, description, model, source, background };
+      if (agent && s.hasCodexStatus && !s.interrupted && !s.exited && old?.keys[1] === keys[1] &&
+          (old.state === 'running' || old.state === 'waiting') && state === 'error') {
+        failures.unshift({ ...task, at: Date.now() });
+      }
+      next.set(id, task);
     }
     previous = next;
     tasks = [...next.values()];
     clearTimeout(timer);
     if (isFinite(timeout)) timer = setTimeout(update, Math.ceil(timeout));
-    const stamp = JSON.stringify([projects.map(p => [p.name, p.path]), available, tasks, visible()]);
+    const stamp = JSON.stringify([projects.map(p => [p.name, p.path]), available, tasks, [...limits], visible()]);
     if (stamp === signature) return;
     signature = stamp;
     const waiting = tasks.filter(t => t.keys.length === 3 && t.state === 'waiting').length;
     const running = tasks.filter(t => t.keys.length === 3 && t.state === 'running').length;
+    if (tasks.some(t => t.state === 'running' || t.state === 'background') && visible()) {
+      watchdog ??= setInterval(recoverAnimation, 1000);
+    } else if (watchdog !== undefined) {
+      clearInterval(watchdog);
+      watchdog = undefined;
+    }
     [total, succeeded, failed, waiting, running].forEach((value, i) => {
       if (stats[i].textContent !== String(value)) stats[i].textContent = String(value);
     });
+    failedStat.tabIndex = failures.length ? 0 : -1;
+    failedStat.setAttribute('role', 'button');
+    failedStat.setAttribute('aria-label', `查看 ${failures.length} 条失败任务`);
+    failedStat.title = failures.length ? '点击查看每条失败任务' : '暂无失败任务';
     counts.replaceChildren();
     for (const state of ['running', 'waiting', 'error'] as const) {
       const n = tasks.filter(t => t.state === state).length;
@@ -245,5 +320,13 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   document.addEventListener('visibilitychange', update);
   resize(Number(localStorage.getItem('map-height')) || 260);
   collapse(localStorage.getItem('map-hidden') === 'true');
-  return { update, installed(items: Agent[]) { available = items; update(); } };
+  return {
+    update,
+    installed(items: Agent[]) { available = items; update(); },
+    rateLimits(agent: Agent, value?: CodexRateLimits) {
+      if (value) limits.set(agent, value);
+      else limits.delete(agent);
+      update();
+    },
+  };
 }

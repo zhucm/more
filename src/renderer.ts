@@ -55,6 +55,7 @@ type Session = {
   interrupted?: boolean;
   runningCodex: boolean;
   hasCodexStatus: boolean;
+  backgroundTasks: number;
   resumedId?: string;
   resumeAgent?: Agent;
   resumeConfirmed?: boolean;
@@ -65,6 +66,7 @@ let activePane = 0;
 let usageAgent: Agent | undefined;
 let usageRequest = 0;
 const usageCache = new Map<Agent, CodexRateLimits>();
+let usageTimer: number | undefined;
 let split = false;
 let leftPaneShare = 50;
 let dividerGrabOffset = 0;
@@ -312,6 +314,9 @@ function renderPanes(focus = false, refreshUsage = false) {
 }
 
 function selectSession(id: string) {
+  const session = sessions.get(id);
+  if (!session) return;
+  expanded.add(session.project.path);
   const existing = assignments.indexOf(id);
   if (existing >= 0 && (split || existing === 0)) activePane = existing;
   else {
@@ -320,6 +325,7 @@ function selectSession(id: string) {
   }
   renderPanes(true, true);
   renderTree();
+  tree.querySelector(`[data-session-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
 function renderTree() {
@@ -420,6 +426,7 @@ function renderTree() {
     function sessionButton(id: string, session: Session) {
       const button = document.createElement('button');
       button.className = 'session-entry';
+      button.dataset.sessionId = id;
       const label = document.createElement('span');
       label.className = 'session-name';
       label.textContent = session.name + (session.exited ? '（已退出）' : '');
@@ -526,7 +533,7 @@ function createSession(project: Project, id: string, name: string, resumedId: st
   host.className = 'terminal-host';
   sessions.set(id, {
     project, name, terminal, fit, host, started: false, exited: false, unread: false,
-    status: 'ready', runningCodex: false, hasCodexStatus: false, resumedId,
+    status: 'ready', runningCodex: false, hasCodexStatus: false, backgroundTasks: 0, resumedId,
     resumeAgent: resumedId ? agent : undefined,
   });
 }
@@ -698,6 +705,8 @@ async function openSession(id: string, agent: Agent) {
     if (!status) return false;
     const firstCodexStatus = !session.hasCodexStatus;
     const changed = session.status !== status || firstCodexStatus;
+    const ended = status === 'complete' || status === 'error' ||
+      (status === 'ready' && (session.status === 'running' || session.status === 'waiting'));
     session.status = status;
     if (status === 'running') session.interrupted = false;
     session.hasCodexStatus = true;
@@ -714,6 +723,10 @@ async function openSession(id: string, agent: Agent) {
       renderPanes();
     }
     if (changed && status !== 'waiting') refreshModel();
+    if (changed && ended && session.agent === usageAgent && (usageAgent === 'codex' || usageAgent === 'kimi')) {
+      window.clearTimeout(usageTimer);
+      usageTimer = window.setTimeout(refreshCurrentRateLimits, 800);
+    }
     if (firstCodexStatus && (agent === 'codex' || (!agent && session.runningCodex))) checkCodexTitle();
     renderTree();
     return true;
@@ -1005,6 +1018,21 @@ addButton.onclick = async () => {
   }
 };
 
+function updateBackgroundTasks(session: Session) {
+  if (session.agent !== 'kimi') return;
+  const buffer = session.terminal.buffer.active;
+  let count = 0;
+  const statusStart = Math.max(buffer.baseY, buffer.baseY + session.terminal.rows - 4);
+  for (let y = statusStart; y < buffer.baseY + session.terminal.rows; y++) {
+    const line = buffer.getLine(y)?.translateToString(true).trim() ?? '';
+    const match = /^K\S+\s+(?:Pro\s+)?thinking:\s*\S+\s+\[(\d+) tasks? running\]$/.exec(line);
+    if (match) count = Number(match[1]);
+  }
+  if (session.backgroundTasks === count) return;
+  session.backgroundTasks = count;
+  renderTree();
+}
+
 api.onTerminalEvent(event => {
   const session = sessions.get(event.id);
   if (!session) return;
@@ -1018,7 +1046,7 @@ api.onTerminalEvent(event => {
     return;
   }
   if (event.type === 'data') {
-    session.terminal.write(event.data);
+    session.terminal.write(event.data, () => updateBackgroundTasks(session));
     if (!session.unread && assignments[0] !== event.id && (!split || assignments[1] !== event.id)) {
       session.unread = true;
       renderTree();
@@ -1057,6 +1085,7 @@ void api.projects().then(items => {
 function updateUsageAgent(agent?: Agent, refresh = false) {
   if (agent === usageAgent && !refresh) return;
   usageAgent = agent;
+  window.clearTimeout(usageTimer);
   const request = ++usageRequest;
   const known = knownAgent(agent);
   usageAgentIcon.hidden = !known;
@@ -1086,6 +1115,7 @@ function updateUsageAgent(agent?: Agent, refresh = false) {
 }
 
 function refreshCurrentRateLimits() {
+  window.clearTimeout(usageTimer);
   if (!usageAgent || document.visibilityState === 'hidden') return;
   void refreshRateLimits(usageAgent, ++usageRequest);
 }
@@ -1100,14 +1130,16 @@ async function refreshRateLimits(agent: Agent, request: number) {
     if (request !== usageRequest || limits?.agent !== agent) return;
     const valid = limits.fiveHour !== undefined || limits.weekly !== undefined || limits.monthly !== undefined;
     if (valid) usageCache.set(agent, limits);
-    renderRateLimits(agent, valid ? limits : usageCache.get(agent));
+    renderRateLimits(agent, valid ? limits : usageCache.get(agent), !valid);
   } catch {
     if (request !== usageRequest) return;
-    renderRateLimits(agent, usageCache.get(agent));
+    renderRateLimits(agent, usageCache.get(agent), true);
   }
 }
 
-function renderRateLimits(agent: Agent, limits?: CodexRateLimits) {
+function renderRateLimits(agent: Agent, limits?: CodexRateLimits, stale = false) {
+  usageValues.title = stale && limits ? '余量刷新失败，当前显示上次成功读取的数值' : '';
+  executionMap.rateLimits(agent, limits);
   for (const key of agent === 'kimi' ? ['fiveHour', 'monthly'] as const : ['fiveHour', 'weekly'] as const) {
     const element = usageValues.querySelector<HTMLElement>(`[data-window="${key === 'monthly' ? 'weekly' : key}"]`)!;
     const track = element.querySelector<HTMLElement>('.usage-track')!;

@@ -70,11 +70,26 @@ process.stdin.on('data', data => {
     setTimeout(() => {
       process.stdout.write('\x1b]7501;state=done:app=kimi-code\x1b\\');
       console.log('KIMI-DONE');
-    }, 900);
+    }, 3600);
     setTimeout(() => {
       process.stdout.write('\x1b]7501;state=idle:app=kimi-code\x1b\\');
       console.log('KIMI-IDLE-AGAIN');
-    }, 1400);
+    }, 4100);
+  } else if (phase === 2 && input.includes('\r')) {
+    phase = 3;
+    console.log('历史回复：K3.1 Pro thinking: low [1 task running]');
+    setTimeout(() => process.stdout.write('\x1b]7501;state=working:app=kimi-code\x1b\\'), 100);
+    setTimeout(() => process.stdout.write('\x1b]7501;state=done:app=kimi-code\x1b\\'), 300);
+    setTimeout(() => {
+      process.stdout.write('\x1b]7501;state=idle:app=kimi-code\x1b\\');
+      console.log('KIMI-BACKGROUND-DONE');
+    }, 500);
+  } else if (phase === 3 && input.includes('\r')) {
+    phase = 4;
+    process.stdout.write('\x1b[999;1H\x1b[KK3.1 Pro thinking: low  [1 task running]');
+  } else if (phase === 4 && input.includes('\r')) {
+    phase = 5;
+    process.stdout.write('\x1b[2J\x1b[H');
   }
 });
 process.stdin.resume();
@@ -159,6 +174,8 @@ const started = [];
 let failedStart;
 let clipboardRequests = 0;
 let kimiUsageRequests = 0;
+let kimiCompleted = false;
+let codexRecovered = false;
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
   if (stage === 'scroll' && channel === 'projects:list') {
@@ -184,7 +201,12 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
     return handler(...args).filter(agent => agent !== 'agy');
   }
   if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
-    return kimiUsageRequests++ === 1 ? { agent: 'kimi', fiveHour: 64, monthly: 37 } : { agent: 'kimi' };
+    kimiUsageRequests++;
+    if (kimiCompleted) return { agent: 'kimi', fiveHour: 0, monthly: 35 };
+    return kimiUsageRequests === 2 ? { agent: 'kimi', fiveHour: 64, monthly: 37 } : { agent: 'kimi' };
+  }
+  if (channel === 'agent:rate-limits' && args[1] === 'codex') {
+    return codexRecovered ? { agent: 'codex', fiveHour: 81, weekly: 36 } : { agent: 'codex', fiveHour: 0, weekly: 37 };
   }
   if (mac && channel === 'terminal:clipboard-images') {
     return [
@@ -241,6 +263,13 @@ app.on('browser-window-created', (_event, window) => {
             list.getBoundingClientRect().bottom <= surface.getBoundingClientRect().bottom &&
             surface.scrollHeight === surface.clientHeight;
         })()`));
+        await click('#split');
+        assert.ok(await run(`(() => {
+          const list = document.querySelector('.pane:last-child .empty-projects');
+          list.scrollTop = list.scrollHeight;
+          return list.scrollTop > 0 && document.documentElement.scrollHeight === innerHeight;
+        })()`), 'Split panes must keep long project lists scrolling internally');
+        await click('#split');
         const scrollTop = await run(`(() => {
           const tree = document.querySelector('#tree');
           tree.scrollTop = tree.scrollHeight;
@@ -337,12 +366,12 @@ app.on('browser-window-created', (_event, window) => {
         const body = rect('#map-body');
         const aligned = () => {
           const graph = rect('#map-graph'), head = rect('#map-head');
-          return head.left === graph.left && head.bottom === graph.top &&
-            graph.height >= body.height - 28 && graph.bottom === rect('#map-grip').top;
+          return Math.abs(head.left - graph.left) < .01 && Math.abs(head.bottom - graph.top) < .01 &&
+            graph.height >= body.height - 28 && Math.abs(graph.bottom - rect('#map-grip').top) < .01;
         };
         const tiles = [...stats.children].map(tile => tile.getBoundingClientRect());
         if (!aligned() || rect('#map-stats svg').width === 0 || rect('#map-stats dd').height < 16 ||
-            rect('#map-stats').right !== rect('#map-graph').left ||
+            Math.abs(rect('#map-stats').right - rect('#map-graph').left) >= .01 ||
             tiles.length !== 5 || tiles[0].right !== tiles[2].right || tiles[0].bottom >= tiles[1].top ||
             tiles[1].right >= tiles[2].left || tiles[2].bottom >= tiles[4].top || tiles[3].right >= tiles[4].left) return false;
         // Reproduce a CSS-only update in a window opened before the dashboard existed.
@@ -403,7 +432,12 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgba(0, 0, 0, 0)');
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
+      await waitFor('document.querySelector(\'[data-key="a:codex"]\')?.dataset.quota === "fiveHour"');
+      assert.equal(await run('getComputedStyle(document.querySelector(\'[data-key="a:codex"] i\')).borderTopColor'), 'rgb(239, 68, 68)');
+      assert.ok(await run('parseFloat(getComputedStyle(document.querySelector(\'[data-key="a:codex"] i\')).borderTopWidth) > 1.5'));
+      assert.match(await run('getComputedStyle(document.querySelector(\'[data-key="a:codex"] img\')).filter'), /saturate/);
       const beforeWait = await requestStats();
+      codexRecovered = true;
       await write(started[0], mac
         ? 'emitStatus blocked; sleep 1; emitStatus idle; sleep 2\r'
         : '& $emitStatus blocked; Start-Sleep -Seconds 1; & $emitStatus idle; Start-Sleep -Seconds 2\r');
@@ -414,11 +448,18 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry"), "::after").animationName'), 'none');
       assert.equal(await run('getComputedStyle(document.querySelector(".session-entry")).borderTopColor'), 'rgb(53, 224, 111)');
       assert.deepEqual(await requestStats(), [beforeWait[0] + 1, beforeWait[1] + 1, beforeWait[2], 0, 0]);
+      await waitFor('document.querySelector("[data-window=weekly] .usage-percent").textContent === "36%"');
+      await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "81%"');
       const emit = mac ? 'emitStatus' : '& $emitStatus';
       await write(started[0], ['working', 'working', 'blocked', 'working', 'error', 'error', 'idle']
         .map(state => emit + ' ' + state).join('; ') + '\r');
       await waitFor(async () => (await requestStats())[2] === beforeWait[2] + 1);
       assert.deepEqual(await requestStats(), [beforeWait[0] + 2, beforeWait[1] + 1, beforeWait[2] + 1, 0, 0]);
+      await click('#map-stats [data-state=error]');
+      await waitFor('document.querySelectorAll("#map-menu.failure-list:popover-open button").length === 1');
+      assert.ok(await run(`document.querySelector('#map-menu.failure-list button span').textContent.includes('Codex')`));
+      assert.ok(await run(`document.querySelector('#map-menu.failure-list button span').textContent.includes('失败')`));
+      await run(`document.querySelector('#map-menu').hidePopover()`);
       for (const agent of ['grok', 'deepseek']) {
         await write(started[0], mac ? agent + '() { sleep 2; }\r' : 'function ' + agent + ' { Start-Sleep -Seconds 2 }\r');
         await write(started[0], agent + '\r');
@@ -468,6 +509,22 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor('document.querySelectorAll(".map-list [data-state=running]").length === 3');
       assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1], beforePrompt[2], 0, 1]);
       await waitFor(hasInk('#map-flow'));
+      // Drop one scheduled animation frame without changing the task or layout.
+      await run(`(() => {
+        const request = window.requestAnimationFrame;
+        window.requestAnimationFrame = function (callback) {
+          if (callback.name !== 'draw') return request.call(window, callback);
+          window.requestAnimationFrame = request;
+          const canvas = document.querySelector('#map-flow');
+          canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+          window.mapStoppedAt = performance.now();
+          return 0;
+        };
+      })()`);
+      await waitFor('!!window.mapStoppedAt');
+      await waitFor(hasInk('#map-flow'));
+      assert.ok(await run('performance.now() - window.mapStoppedAt < 2600'));
+      assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1], beforePrompt[2], 0, 1]);
       await waitFor(`document.querySelector(".session-name").textContent === ${JSON.stringify(kimiTitle)}`);
       assert.ok(await run(`document.querySelector(".pane-title").textContent.endsWith(${JSON.stringify(kimiTitle)})`));
       await waitFor(() => {
@@ -476,18 +533,75 @@ app.on('browser-window-created', (_event, window) => {
           history.some(item => item.agent === 'codex' && item.id === 'current-id');
       });
       await waitFor(() => kimiOutput().includes('KIMI-DONE'));
+      kimiCompleted = true;
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
       await waitFor('document.querySelectorAll(".map-list [data-state=returning]").length === 3');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE-AGAIN'));
+      await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "0%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "35%"');
       await waitFor('!document.querySelector(".map-list [data-state=returning]")');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       await waitFor(`!!document.querySelector('[data-key="m:kimi-demo"]')`);
-      await waitFor('!' + hasInk('#map-flow'));
+      await waitFor('!!document.querySelector(\'[data-key="m:kimi-demo"][data-finished]\')');
+      await waitFor(`(() => {
+        const canvas = document.querySelector('#map-flow');
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] === 57 && pixels[i+1] === 255 && pixels[i+2] === 182 && pixels[i+3] === 255) return true;
+        }
+        return false;
+      })()`);
       assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1] + 1, beforePrompt[2], 0, 0]);
+      await run(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange'))`);
+      await write(started[1], '完全在后台执行任务\r');
+      await waitFor(async () => {
+        const current = await requestStats();
+        return current[0] === beforePrompt[0] + 2 && current[1] === beforePrompt[1] + 2;
+      });
+      await run(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))`);
+      await waitFor(`(() => {
+        const canvas = document.querySelector('#map-flow');
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] === 125 && pixels[i+1] === 135 && pixels[i+2] === 148 && pixels[i+3] === 255) return true;
+        }
+        return false;
+      })()`);
+      await waitFor('document.querySelector(".pane.active .xterm-rows").textContent.includes("历史回复：K3.1 Pro thinking: low [1 task running]")');
+      assert.equal(await run('document.querySelectorAll(".map-list [data-state=background]").length'), 0);
+      await write(started[1], '启动内部后台任务\r');
+      await waitFor('document.querySelectorAll(".map-list [data-state=background]").length === 3');
+      await click('#tree summary');
+      await waitFor('!document.querySelector("#tree details").open');
+      assert.ok(await run(`(() => {
+        const tree = document.querySelector('#tree');
+        const style = document.createElement('style');
+        style.textContent = '#tree::before, #tree::after { content: ""; display: block; height: 100vh; }';
+        document.head.append(style);
+        tree.scrollTop = 0;
+        const canvas = document.querySelector('#map-flow');
+        const rect = canvas.getBoundingClientRect();
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const index = pixels.findIndex((v, i) => i % 4 === 0 && v === 125 &&
+          pixels[i + 1] === 135 && pixels[i + 2] === 148 && pixels[i + 3] === 255) >> 2;
+        canvas.dispatchEvent(new MouseEvent('click', {
+          clientX: rect.left + (index % canvas.width) * rect.width / canvas.width,
+          clientY: rect.top + Math.floor(index / canvas.width) * rect.height / canvas.height,
+        }));
+        const session = document.querySelector('.session-entry[aria-current=true]').getBoundingClientRect();
+        const bounds = tree.getBoundingClientRect();
+        const located = document.querySelector('#tree details').open &&
+          session.top >= bounds.top && session.bottom <= bounds.bottom;
+        style.remove();
+        tree.scrollTop = 0;
+        return located;
+      })()`), 'Clicking a task line must expand and reveal the selected session name');
+      await write(started[1], '清除内部后台任务\r');
+      await waitFor('!document.querySelector(".map-list [data-state=background]")');
       const promptMarkers = () => (kimiOutput().match(/\x1b\]633;A\x07/g) ?? []).length;
       const prompts = promptMarkers();
       await write(started[1], 'exit\r');
       await waitFor(() => promptMarkers() > prompts);
+      await waitFor('!' + hasInk('#map-flow'));
       await write(started[1], 'exit\r');
       await waitFor('document.querySelectorAll(".session-name")[0].textContent.includes("已退出")');
       await click('#split');

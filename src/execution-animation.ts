@@ -1,6 +1,6 @@
 export type Point = { x: number; y: number };
 export type Route = {
-  id: string; keys: string[]; state: string; since: number;
+  id: string; keys: string[]; state: string; since: number; background?: boolean;
 };
 export const returnTime = 1000;
 
@@ -23,8 +23,8 @@ function curve(a: Point, b: Point, active: boolean) {
 }
 type Curve = ReturnType<typeof curve>;
 
-function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: boolean) {
-  const color = reverse ? '#39ffb6' : '#44deff';
+function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: boolean, background: boolean) {
+  const color = reverse ? '#39ffb6' : background ? '#a1a8b2' : '#44deff';
   const step = 2 / Math.max(edge.distance, 1);
   ctx.fillStyle = color;
   for (let i = 10; i >= 0; i--) {
@@ -39,7 +39,7 @@ function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: bo
     ctx.arc(x, y, 2.6 - .18 * i, 0, 2 * Math.PI);
     ctx.fill();
     if (!i) {
-      ctx.drawImage(reverse ? green : cyan, x - 9, y - 9, 18, 18);
+      ctx.drawImage(reverse ? green : background ? gray : cyan, x - 9, y - 9, 18, 18);
       ctx.fillStyle = '#fff';
       ctx.beginPath();
       ctx.arc(x, y, 1.6, 0, 2 * Math.PI);
@@ -60,7 +60,7 @@ function glow(color: string) {
   ctx.fillRect(0, 0, 36, 36);
   return tile;
 }
-const cyan = glow('#44deff'), green = glow('#39ffb6');
+const cyan = glow('#44deff'), green = glow('#39ffb6'), gray = glow('#a1a8b2');
 
 export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElement) {
   const bg = base.getContext('2d')!, ctx = overlay.getContext('2d')!;
@@ -81,8 +81,11 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
     ctx.clearRect(0, 0, overlay.width, overlay.height);
     let moving = false;
     for (const { line, tasks, leg, running, returning } of edges) {
-      const state = running.length ? 'running' : returning.length ? 'returning' : tasks[0].state;
-      ctx.strokeStyle = state === 'running' ? '#29bcd9' : state === 'returning' ? '#39ffb6'
+      const state = running.length ? running.every(t => t.state === 'background') ? 'background' : 'running'
+        : returning.length ? 'returning' : tasks.find(t => t.state !== 'finished')?.state ?? 'finished';
+      ctx.strokeStyle = state === 'background' ? '#7d8794' : state === 'running' ? '#29bcd9'
+        : state === 'finished' && tasks.every(t => t.background) ? '#7d8794'
+        : state === 'returning' || state === 'finished' ? '#39ffb6'
         : state === 'waiting' ? '#ffb84d' : '#ff637e';
       ctx.lineWidth = 1.5;
       ctx.stroke(line.path);
@@ -95,7 +98,7 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
           const elapsed = Math.max(0, now - group[i].since);
           const t = reverse ? elapsed / (returnTime / 2) - (1 - leg)
             : ((elapsed / period + i / count) % 1) * 2.35 - leg;
-          if (t >= 0 && t <= 1) drop(ctx, line, t, reverse);
+          if (t >= 0 && t <= 1) drop(ctx, line, t, reverse, group[i].state === 'background');
         }
       }
     }
@@ -128,12 +131,13 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
         bg.stroke(line.path);
         if (tasks.length) edges.push({
           line, tasks, leg,
-          running: tasks.filter(t => t.state === 'running'),
+          running: tasks.filter(t => t.state === 'running' || t.state === 'background'),
           returning: tasks.filter(t => t.state === 'returning'),
         });
       }
     }
-    interval = routes.length > 20 ? 65 : routes.length > 6 ? 48 : 32;
+    const active = routes.filter(t => t.state !== 'finished').length;
+    interval = active > 20 ? 65 : active > 6 ? 48 : 32;
     last = -100;
     draw(performance.now());
   }
@@ -142,5 +146,5 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
     return edges.find(e => ctx.isPointInStroke(e.line.path,
       x * overlay.width / overlay.clientWidth, y * overlay.height / overlay.clientHeight))?.tasks ?? [];
   }
-  return { layout, stop, hit };
+  return { layout, stop, hit, lastDraw: () => last };
 }

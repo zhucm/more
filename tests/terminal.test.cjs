@@ -56,7 +56,7 @@ async function verifyPowerShellSessions(t) {
 
 const { shellAdapter } = require('../dist/platform.js');
 const { parseLoginEnvironment } = require('../dist/environment.js');
-const { findMacCodex } = require('../dist/codex.js');
+const { findMacCodex, parseCodexRateLimits } = require('../dist/codex.js');
 const { parseKimiRateLimits } = require('../dist/kimi.js');
 
 test('Kimi usage prefers the detailed five-hour window and converts monthly used ratio to remaining', () => {
@@ -70,6 +70,18 @@ test('Kimi usage prefers the detailed five-hour window and converts monthly used
   }), { agent: 'kimi', fiveHour: 12, monthly: 75 });
   assert.deepEqual(parseKimiRateLimits({ usages: { limit_5h: { used_ratio: 0.4 }, limit_month_total: { usedRatio: 30 } } }),
     { agent: 'kimi', fiveHour: 60, monthly: 70 });
+});
+
+test('Codex quota uses account windows regardless of their order or terminal settings', () => {
+  const codex = {
+    primary: { usedPercent: 63, windowDurationMins: 10080 },
+    secondary: { usedPercent: 100, windowDurationMins: 300 },
+  };
+  assert.deepEqual(parseCodexRateLimits({ rateLimitsByLimitId: { codex }, rateLimits: { limitId: 'other' } }),
+    { agent: 'codex', fiveHour: 0, weekly: 37 });
+  codex.secondary.usedPercent = 0;
+  assert.deepEqual(parseCodexRateLimits({ rateLimits: codex }), { agent: 'codex', fiveHour: 100, weekly: 37 });
+  assert.deepEqual(parseCodexRateLimits({ rateLimits: { limitId: 'other' } }), { agent: 'codex' });
 });
 
 test('native shell selection preserves Windows ConPTY and uses Unix PTY on macOS', () => {
