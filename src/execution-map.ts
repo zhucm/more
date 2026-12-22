@@ -4,7 +4,7 @@ import { createAnimation, returnTime, type Point, type Route } from './execution
 
 const examples: Record<Agent, string> = {
   codex: 'GPT', kimi: 'Kimi', claude: 'Claude Sonnet', grok: 'Grok', deepseek: 'DeepSeek',
-  gemini: 'Gemini Pro', agy: 'Gemini Pro', copilot: 'GPT', opencode: 'Claude Sonnet',
+  agy: 'Gemini Pro', copilot: 'GPT', opencode: 'Claude Sonnet',
 };
 const activeStates = ['waiting', 'error', 'running', 'returning', 'background'];
 const labels = { running: '执行中', waiting: '等待', error: '失败', ready: '就绪', complete: '完成' };

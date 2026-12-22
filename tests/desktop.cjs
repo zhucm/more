@@ -25,9 +25,9 @@ if (!process.versions.electron) {
     copyFileSync(process.execPath, join(project, 'codex.exe'));
     writeFileSync(join(project, 'kimi.cmd'), '@echo off\r\nnode "%~dp0kimi.js" %*\r\n');
   }
-  writeFileSync(join(project, mac ? 'gemini' : 'gemini.cmd'), mac
-    ? '#!/bin/sh\nprintf "MORE-AGENT-GEMINI\\n"\n'
-    : '@echo MORE-AGENT-GEMINI\r\n', { mode: 0o700 });
+  writeFileSync(join(project, mac ? 'agy' : 'agy.cmd'), mac
+    ? '#!/bin/sh\nprintf "MORE-AGENT-AGY\\n"\n'
+    : '@echo MORE-AGENT-AGY\r\n', { mode: 0o700 });
   const kimiScript = String.raw`
 if (process.argv[2] === '--session') console.log('RESUMED-KIMI ' + process.argv[3]);
 process.stdout.write('\x1b[?2004h\x1b]7501;?\x1b\\');
@@ -144,7 +144,7 @@ if (process.stdin.isTTY) process.stdin.setRawMode(true);
       projects[0].lastSession = { id: 'current-id', name: 'Fix clipboard input' };
       writeFileSync(join(profile, 'projects.json'), JSON.stringify(projects, null, 2));
     }
-    const result = spawnSync(require('electron'), [__filename, profile, stage], {
+    const result = spawnSync(require('electron'), ['--force-device-scale-factor=1', __filename, profile, stage], {
       stdio: 'inherit', windowsHide: true, timeout: 45000,
       env: { ...process.env, CODEX_HOME: codexHome, KIMI_CODE_HOME: join(profile, 'kimi-home'),
         MORE_TEST_STAGE: stage, PATH: project + delimiter + process.env.PATH, ...(mac ? { ZDOTDIR: profile } : {}) },
@@ -200,7 +200,7 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
     started.push(args[1]);
   }
   if (stage === 'create' && channel === 'agent:available') {
-    return handler(...args).filter(agent => agent !== 'agy');
+    return handler(...args).filter(agent => agent !== 'copilot');
   }
   if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
     kimiUsageRequests++;
@@ -284,8 +284,8 @@ app.on('browser-window-created', (_event, window) => {
         await waitFor('document.querySelector("#tree details:last-child .sessions")?.textContent.includes("正在加载历史会话")');
         assert.equal(await run('document.querySelector("#tree").scrollTop'), scrollTop);
         await click('.empty-projects label:last-child');
-        await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
-        await click('.agent-cards button[data-agent=gemini]');
+        await waitFor('!!document.querySelector(".agent-cards button[data-agent=agy]:enabled")');
+        await click('.agent-cards button[data-agent=agy]');
         const rows = '#tree details:last-child .sessions';
         assert.equal(await run(`document.querySelector('${rows}').firstElementChild.textContent`), '正在加载历史会话…');
         assert.ok(await run(`!!document.querySelector('${rows} > span + .session-entry')`));
@@ -370,9 +370,10 @@ app.on('browser-window-created', (_event, window) => {
         const records = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'));
         assert.deepEqual(records, [project]);
       }
-      await waitFor('!!document.querySelector(".agent-cards button[data-agent=gemini]:enabled")');
+      await waitFor('!!document.querySelector(".agent-cards button[data-agent=agy]:enabled")');
+      assert.ok(await run(`!document.querySelector('.agent-cards [data-agent=gemini], [data-key="a:gemini"]')`));
       assert.ok(await run('!!document.querySelector(".agent-cards button[data-agent=claude]")'));
-      await waitFor('document.querySelectorAll(".map-list img").length === 9 && document.querySelector("#map-links").width > 300');
+      await waitFor('document.querySelectorAll(".map-list img").length === 8 && document.querySelector("#map-links").width > 300');
       assert.ok(await run(`[...document.querySelectorAll('.map-list i')].every(icon =>
         getComputedStyle(icon).borderTopWidth === '2px')`), 'All map icon borders must match the quota warning width');
       assert.match(await run('getComputedStyle(document.querySelector("#map-graph")).backgroundImage'),
@@ -435,7 +436,7 @@ app.on('browser-window-created', (_event, window) => {
         return new Uint32Array(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.buffer).some(Boolean);
       })()`;
       await waitFor(hasInk('#map-links'));
-      const unavailableCard = '.agent-cards button[data-agent=agy]:disabled';
+      const unavailableCard = '.agent-cards button[data-agent=copilot]:disabled';
       assert.ok(await run(`!!document.querySelector('${unavailableCard} img')`));
       await click(unavailableCard);
       assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '');
@@ -445,18 +446,18 @@ app.on('browser-window-created', (_event, window) => {
       assert.deepEqual(await run(`[...document.querySelectorAll('${projectRow} span')].map(span => span.textContent)`),
         [projectName, join(profile, projectName)]);
       assert.equal(await run('!!document.querySelector(".empty-projects input:checked")'), false);
-      await click('.agent-cards button[data-agent=gemini]');
+      await click('.agent-cards button[data-agent=agy]');
       assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '请先选择项目');
       assert.ok(await run('!!document.querySelector(".empty-projects.project-selection-warning")'));
       assert.equal(started.length, 0);
       await click(projectRow);
       assert.equal(await run('document.querySelector(".empty-project-toast").textContent'), '');
-      await click('.agent-cards button[data-agent=gemini]');
+      await click('.agent-cards button[data-agent=agy]');
       await retryFailedSession();
       const shellReady = index => () => shellOutput.get(started[index])?.includes('\x1b]633;A\x07');
       await waitFor(shellReady(0));
-      await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-GEMINI'));
-      assert.match(await run('document.querySelector(".session-name").textContent'), /^Gemini 1$/);
+      await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-AGY'));
+      assert.match(await run('document.querySelector(".session-name").textContent'), /^Antigravity 1$/);
       assert.equal(await run('document.querySelector(".session-status").dataset.status'), 'ready');
       const write = (id, data) => run(`window.pstation.write(${JSON.stringify(id)}, ${JSON.stringify(data)})`);
       const titleCommand = (title, wait = 2) => mac
@@ -518,7 +519,7 @@ app.on('browser-window-created', (_event, window) => {
       await write(started[0], titleCommand('Unsaved prompt'));
       await waitFor('document.querySelector(".session-status").dataset.status === "running"');
       await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
-      assert.match(await run('document.querySelector(".session-name").textContent'), /^Gemini 1$/);
+      assert.match(await run('document.querySelector(".session-name").textContent'), /^Antigravity 1$/);
       await write(started[0], titleCommand('Fix clipboard input'));
       await waitFor('document.querySelector(".session-name").textContent === "Fix clipboard input"');
       assert.match(await run('document.querySelector(".pane-title").textContent'), /Fix clipboard input$/);
@@ -666,7 +667,7 @@ app.on('browser-window-created', (_event, window) => {
           clientX: rect.left + (index % canvas.width) * rect.width / canvas.width,
           clientY: rect.top + Math.floor(index / canvas.width) * rect.height / canvas.height,
         }));
-        const session = document.querySelector('.session-entry[aria-current=true]').getBoundingClientRect();
+        const session = document.querySelector('.session-entry[aria-current=true] .session-name').getBoundingClientRect();
         const bounds = tree.getBoundingClientRect();
         const located = document.querySelector('#tree details').open &&
           session.top >= bounds.top && session.bottom <= bounds.bottom;
@@ -685,9 +686,10 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor('document.querySelectorAll(".session-name")[0].textContent.includes("已退出")');
       await click('#split');
       await click('.new-session');
-      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=gemini]")');
+      await waitFor('!!document.querySelector("#agent-picker:popover-open button[data-agent=agy]")');
       assert.ok(await run('document.querySelector("#agent-picker button[data-agent=codex]")'));
-      await click('#agent-picker button[data-agent=gemini]');
+      assert.ok(await run('!document.querySelector("#agent-picker [data-agent=gemini]")'));
+      await click('#agent-picker button[data-agent=agy]');
       await waitFor(shellReady(2));
       await click('.pane.active .rename');
       await run('document.querySelector("#rename input").value = "Manual name"');
