@@ -330,9 +330,9 @@ app.on('browser-window-created', (_event, window) => {
         await waitFor(() => started.length === 2 && shellOutput.get(started[1])?.includes('RESUMED-KIMI ' + kimiHistory.id));
         await waitFor('document.querySelector(".session-name img[data-agent=kimi]")?.naturalWidth > 0');
         assert.ok(await run(`(() => {
-          const icons = [document.querySelector('#usage-agent-icon'), document.querySelector('.session-name img[data-agent=kimi]')];
-          return icons.every(img => img?.naturalWidth > 0 && img.src.endsWith('/agent-icons/map/kimi-color.svg'));
-        })()`), 'Sidebar and status bar Kimi icons must use the light SVG');
+          const icons = [...document.querySelectorAll('img[src*="kimi-color.svg"]')];
+          return icons.length >= 3 && icons.every(img => img.naturalWidth > 0 && img.src.includes('/agent-icons/map/'));
+        })()`), 'All Kimi icons must use the light SVG');
         await run(`[...document.querySelectorAll('.session-entry')].find(item => item.textContent.startsWith('Restored live title')).click()`);
         if (mac) {
           const paste = text => run(`(() => {

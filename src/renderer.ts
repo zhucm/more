@@ -165,11 +165,11 @@ splitDivider.onkeydown = event => {
 };
 
 function agentIcon(agent: Agent, placement: 'inline' | 'card' | 'sidebar' = 'inline') {
-  const { name, logo } = agents[agent];
+  const { name } = agents[agent];
   const element = document.createElement('img');
   element.className = 'agent-icon';
   element.dataset.agent = agent;
-  element.src = placement === 'inline' ? 'agent-icons/' + logo : lightAgentLogo(agent);
+  element.src = lightAgentLogo(agent);
   element.alt = placement === 'card' ? '' : name;
   element.title = name;
   return element;
