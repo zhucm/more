@@ -28,7 +28,7 @@ export type TerminalEvent =
   | { id: string; type: 'title'; thread: string; name: string }
   | { id: string; type: 'exit'; code: number };
 
-export type AgentModel = { name: string; source: '会话记录' | '配置默认' };
+export type AgentModel = { name: string; source: '会话记录' | '配置默认'; effort?: string };
 
 export interface Bridge {
   agentModel(id: string, agent: Agent, thread?: string): Promise<AgentModel | null>;

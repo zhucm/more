@@ -340,7 +340,8 @@ details[open] > summary .project-status-indicators { display: none; }
 .agent-cards button:disabled .agent-icon { opacity: .55; }
 dialog { background: #191d24; color: inherit; border: 1px solid var(--border); border-radius: 8px; padding: 18px; }
 dialog::backdrop { background: #0008; }
-#close-session-title { margin: 0; color: var(--active-pane); font-size: 1rem; max-width: 360px; overflow-wrap: anywhere; }
+#close-session-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--active-pane); font-size: 1rem; max-width: 360px; overflow-wrap: anywhere; }
+#close-session-title img { flex: none; width: 22px; height: 22px; object-fit: contain; }
 .dialog-note { max-width: 360px; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
@@ -443,6 +444,14 @@ dialog::backdrop { background: #0008; }
 .map-list button:hover i { filter: brightness(1.3); }
 .map-list button span { overflow: hidden; text-overflow: ellipsis; }
 .map-list button small { color: #829ab5; font-size: 10px; }
+.map-list button .model-effort { flex: none; font-weight: 600; }
+.map-list .model-effort[data-effort=off], .map-list .model-effort[data-effort=none] { color: #9aa8b8; }
+.map-list .model-effort[data-effort=minimal] { color: #b8e986; }
+.map-list .model-effort[data-effort=low], .map-list .model-effort[data-effort=on] { color: #63e6be; }
+.map-list .model-effort[data-effort=medium] { color: #74c0fc; }
+.map-list .model-effort[data-effort=high] { color: #ffd43b; }
+.map-list .model-effort[data-effort=xhigh] { color: #ff922b; }
+.map-list .model-effort[data-effort=max] { color: #ff6b9d; }
 #agent-tooltip {
   position: fixed; z-index: 1000; padding: 4px 7px; pointer-events: none;
   color: #edf7ff; background: #152131; border: 1px solid #364962; border-radius: 4px;

@@ -921,7 +921,15 @@ async function closeSession(index: number) {
   const session = sessions.get(id);
   if (!session || (!session.started && !session.exited)) return;
   if (!session.exited) {
-    closeSessionTitle.textContent = session.name;
+    closeSessionTitle.replaceChildren();
+    if (session.agent) {
+      const icon = document.createElement('img');
+      icon.src = lightAgentLogo(session.agent);
+      icon.alt = agents[session.agent].name;
+      icon.dataset.agent = session.agent;
+      closeSessionTitle.append(icon);
+    }
+    closeSessionTitle.append(document.createTextNode(session.name));
     const confirmed = await new Promise<boolean>(resolve => {
       confirmation.returnValue = 'cancel';
       confirmation.addEventListener('close', () => resolve(confirmation.returnValue === 'close'), { once: true });

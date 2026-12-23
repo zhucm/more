@@ -12,8 +12,9 @@ type Session = {
   project: Project; name: string; agent?: Agent; status: keyof typeof labels;
   exited: boolean; model?: AgentModel; interrupted?: boolean; hasCodexStatus: boolean; backgroundTasks: number;
 };
-type Task = Route & { description: string; model: string; source: string };
-type Row = { key: string; label: string; hint: string; agent?: Agent; source?: string };
+type Task = Route & { description: string; model: string; source: string; effort: string };
+type Row = { key: string; label: string; hint: string; agent?: Agent; source?: string; effort?: string };
+const modelKey = (model: string, effort: string) => 'm:' + model + (effort ? '#' + effort : '');
 
 export function createExecutionMap(projects: Project[], sessions: Map<string, Session>, select: (id: string) => void) {
   const root = document.querySelector<HTMLElement>('#execution-map')!;
@@ -38,6 +39,12 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   const all = Object.keys(agents) as Agent[];
   let available: Agent[] = [], tasks: Task[] = [], hover: string | undefined;
   const limits = new Map<Agent, CodexRateLimits>();
+  function quotaState(agent: Agent): 'fiveHour' | 'period' | undefined {
+    const agentLimits = limits.get(agent);
+    const period = agent === 'kimi' ? agentLimits?.monthly : agentLimits?.weekly;
+    if (period === 0) return 'period';
+    if (agentLimits?.fiveHour === 0) return 'fiveHour';
+  }
   let previous = new Map<string, Task>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setInterval> | undefined;
@@ -162,7 +169,7 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
   function renderRows(list: HTMLElement, rows: Row[]) {
     const scroll = list.scrollTop;
     const content = document.createDocumentFragment();
-    for (const { key, label, hint, agent, source } of rows) {
+    for (const { key, label, hint, agent, source, effort } of rows) {
       const button = document.createElement('button');
       button.dataset.key = key;
       const linked = tasks.filter(task => task.keys.includes(key));
@@ -173,10 +180,8 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       const icon = document.createElement('i');
       button.append(icon);
       if (agent) {
-        const agentLimits = limits.get(agent);
-        const period = agent === 'kimi' ? agentLimits?.monthly : agentLimits?.weekly;
-        if (period === 0) button.dataset.quota = 'period';
-        else if (agentLimits?.fiveHour === 0) button.dataset.quota = 'fiveHour';
+        const quota = quotaState(agent);
+        if (quota) button.dataset.quota = quota;
         const img = document.createElement('img');
         img.src = lightAgentLogo(agent);
         img.alt = label;
@@ -186,6 +191,13 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
         const name = document.createElement('span');
         name.textContent = label;
         button.append(name);
+        if (effort) {
+          const tag = document.createElement('small');
+          tag.className = 'model-effort';
+          tag.dataset.effort = effort;
+          tag.textContent = effort;
+          button.append(tag);
+        }
         if (source === '配置默认') {
           const tag = document.createElement('small');
           tag.textContent = source;
@@ -233,8 +245,10 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       const old = previous.get(id);
       const model = s.model?.name ?? '未知模型';
       const source = s.model?.source ?? '';
+      const effort = s.model?.effort ?? '';
+      const quota = agent ? quotaState(agent) : undefined;
       const keys = ['p:' + s.project.path];
-      if (agent) keys.push('a:' + agent, 'm:' + model);
+      if (agent) keys.push('a:' + agent, modelKey(model, effort));
       let state: string = s.interrupted ? 'ready' : s.status;
       // Launching a CLI is not a model turn.
       if (agent && !s.hasCodexStatus && state === 'running') state = 'ready';
@@ -256,10 +270,10 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
       const since = old?.state === state ? old.since : now;
       if (state === 'returning') timeout = Math.min(timeout, since + returnTime - now);
       const description = [s.project.name, s.name, agent && agents[agent].name,
-        agent && model, source, state === 'background' ? '后台执行' : labels[s.status]].filter(Boolean).join(' · ');
+        agent && model, effort && '思考深度：' + effort, source, state === 'background' ? '后台执行' : labels[s.status]].filter(Boolean).join(' · ');
       const runningNow = state === 'running' || state === 'waiting' || state === 'returning' || state === 'background';
       const background = Boolean(agent && old?.background || agent && !visible() && runningNow) && !(visible() && runningNow);
-      const task = { id, keys, state, since, description, model, source, background };
+      const task = { id, keys, state, since, description, model, source, effort, background, quota };
       if (agent && s.hasCodexStatus && !s.interrupted && !s.exited && old?.keys[1] === keys[1] &&
           (old.state === 'running' || old.state === 'waiting') && state === 'error') {
         failures.unshift({ ...task, at: Date.now() });
@@ -305,11 +319,13 @@ export function createExecutionMap(projects: Project[], sessions: Map<string, Se
     const models = new Map<string, Row>();
     for (const agent of ordered) {
       const linked = tasks.filter(t => t.keys[1] === 'a:' + agent);
-      const entries = linked.length ? linked : [{ model: examples[agent], source: '示例' }];
-      for (const { model, source } of entries) {
-        const old = models.get(model);
+      const entries = linked.length ? linked : [{ model: examples[agent], source: '示例', effort: '' }];
+      for (const { model, source, effort } of entries) {
+        const key = modelKey(model, effort);
+        const old = models.get(key);
         if (old && (source === '示例' || old.source === '会话记录')) continue;
-        models.set(model, { key: 'm:' + model, label: model, hint: [model, source].filter(Boolean).join(' · '), source });
+        const hint = [model, effort && '思考深度：' + effort, source].filter(Boolean).join(' · ');
+        models.set(key, { key, label: model, hint, source, effort });
       }
     }
     renderRows(lists[0], projects.map(p => ({ key: 'p:' + p.path, label: p.name, hint: p.path })));

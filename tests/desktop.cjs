@@ -16,6 +16,9 @@ if (!process.versions.electron) {
   const codexHome = join(profile, 'codex-home');
   mkdirSync(codexHome);
   writeFileSync(join(codexHome, 'session_index.jsonl'), '');
+  const kimiHome = join(profile, 'kimi-home');
+  mkdirSync(kimiHome);
+  writeFileSync(join(kimiHome, 'config.toml'), 'default_model = "kimi-default"\n[thinking]\neffort = "high"\n');
   if (mac) {
     symlinkSync(project, join(profile, 'project-link'));
     writeFileSync(join(project, 'codex'), '#!/bin/sh\nexec ' +
@@ -62,7 +65,7 @@ process.stdin.on('data', data => {
       const wire = require('node:path').join(stateDir, 'agents', 'main');
       require('node:fs').mkdirSync(wire, { recursive: true });
       require('node:fs').writeFileSync(require('node:path').join(wire, 'wire.jsonl'),
-        JSON.stringify({ type: 'profile.bind', modelAlias: 'kimi-demo' }) + '\n');
+        JSON.stringify({ type: 'profile.bind', modelAlias: 'kimi-demo', thinkingEffort: 'low' }) + '\n');
       process.stdout.write('\x1b]0;' + '修复登录页样式并补充单元测试'.slice(0, 32) + '\x07');
       console.log('KIMI-TITLED');
     }
@@ -146,7 +149,7 @@ if (process.stdin.isTTY) process.stdin.setRawMode(true);
     }
     const result = spawnSync(require('electron'), ['--force-device-scale-factor=1', __filename, profile, stage], {
       stdio: 'inherit', windowsHide: true, timeout: 45000,
-      env: { ...process.env, CODEX_HOME: codexHome, KIMI_CODE_HOME: join(profile, 'kimi-home'),
+      env: { ...process.env, CODEX_HOME: codexHome, KIMI_CODE_HOME: kimiHome,
         MORE_TEST_STAGE: stage, PATH: project + delimiter + process.env.PATH, ...(mac ? { ZDOTDIR: profile } : {}) },
     });
     if (result.error) throw result.error;
@@ -435,6 +438,14 @@ app.on('browser-window-created', (_event, window) => {
         const canvas = document.querySelector('${selector}');
         return new Uint32Array(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.buffer).some(Boolean);
       })()`;
+      const hasColor = (selector, r, g, b) => `(() => {
+        const canvas = document.querySelector('${selector}');
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] === ${r} && pixels[i+1] === ${g} && pixels[i+2] === ${b} && pixels[i+3] === 255) return true;
+        }
+        return false;
+      })()`;
       await waitFor(hasInk('#map-links'));
       const unavailableCard = '.agent-cards button[data-agent=copilot]:disabled';
       assert.ok(await run(`!!document.querySelector('${unavailableCard} img')`));
@@ -523,6 +534,16 @@ app.on('browser-window-created', (_event, window) => {
       await write(started[0], titleCommand('Fix clipboard input'));
       await waitFor('document.querySelector(".session-name").textContent === "Fix clipboard input"');
       assert.match(await run('document.querySelector(".pane-title").textContent'), /Fix clipboard input$/);
+      await waitFor('document.querySelector(".session-name img[data-agent=codex]")?.naturalWidth > 0');
+      await click('.pane.active .close');
+      await waitFor('document.querySelector("#confirm").open');
+      assert.equal(await run('document.querySelector("#close-session-title").textContent'), 'Fix clipboard input');
+      await waitFor('document.querySelector("#close-session-title img[data-agent=codex]")?.naturalWidth > 0');
+      assert.equal(await run('document.querySelector("#confirm p").textContent'), '关闭会话可能终止正在运行的任务。');
+      assert.equal(await run('document.querySelector("#confirm button[value=close]").textContent'), '关闭会话');
+      await click('#confirm button[value=cancel]');
+      await waitFor('!document.querySelector("#confirm").open');
+      assert.equal(await run('document.querySelectorAll(".terminal-host").length'), 1);
       await waitFor('!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
       await write(started[0], titleCommand('Review project layout'));
       await waitFor('!!document.querySelector(".session-name .agent-icon, .pane-title .agent-icon")');
@@ -563,6 +584,8 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor(() => kimiOutput().includes('KIMI-IDLE'));
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       assert.equal(await run('document.querySelectorAll(".map-list [data-state=running]").length'), 0);
+      await waitFor(`document.querySelector('[data-key="m:kimi-default#high"] .model-effort')?.textContent === 'high'`);
+      assert.equal(await run(`getComputedStyle(document.querySelector('[data-key="m:kimi-default#high"] .model-effort')).color`), 'rgb(255, 212, 59)');
       const beforePrompt = await requestStats();
       const kimiPrompt = '请修复登录页面的样式问题并补充对应的单元测试代码保证整体覆盖率不低于百分之八十';
       const kimiTitle = '修复登录页样式并补充单元测试';
@@ -606,29 +629,17 @@ app.on('browser-window-created', (_event, window) => {
       assert.deepEqual(await resetTimes(), ['', '']);
       await waitFor('!document.querySelector(".map-list [data-state=returning]")');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
-      await waitFor(`!!document.querySelector('[data-key="m:kimi-demo"]')`);
-      await waitFor('!!document.querySelector(\'[data-key="m:kimi-demo"][data-finished]\')');
+      await waitFor(`document.querySelector('[data-key="m:kimi-demo#low"] .model-effort')?.textContent === 'low'`);
+      assert.equal(await run(`getComputedStyle(document.querySelector('[data-key="m:kimi-demo#low"] .model-effort')).color`), 'rgb(99, 230, 190)');
+      await waitFor('!!document.querySelector(\'[data-key="m:kimi-demo#low"][data-finished]\')');
       assert.ok(await run(`(() => {
         const icons = [...document.querySelectorAll('.map-list [data-finished] i')];
         return icons.length === 3 && icons.every(icon => {
-          const row = icon.closest('button');
-          const quota = row.dataset.quota;
-          delete row.dataset.quota;
-          try {
-            return getComputedStyle(icon).borderTopColor === 'rgb(57, 255, 182)';
-          } finally {
-            if (quota) row.dataset.quota = quota;
-          }
+          const expected = icon.closest('button').dataset.quota ? 'rgb(239, 68, 68)' : 'rgb(57, 255, 182)';
+          return getComputedStyle(icon).borderTopColor === expected;
         });
-      })()`), 'Finished task circles must use the same green as the completed route');
-      await waitFor(`(() => {
-        const canvas = document.querySelector('#map-flow');
-        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-        for (let i = 0; i < pixels.length; i += 4) {
-          if (pixels[i] === 57 && pixels[i+1] === 255 && pixels[i+2] === 182 && pixels[i+3] === 255) return true;
-        }
-        return false;
-      })()`);
+      })()`), 'Finished task circles must be green unless a quota warning takes priority');
+      await waitFor(hasColor('#map-flow', 239, 68, 68));
       assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1] + 1, beforePrompt[2], 0, 0]);
       await run(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange'))`);
       await write(started[1], '完全在后台执行任务\r');

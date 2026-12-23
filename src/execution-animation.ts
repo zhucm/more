@@ -1,6 +1,7 @@
 export type Point = { x: number; y: number };
 export type Route = {
   id: string; keys: string[]; state: string; since: number; background?: boolean;
+  quota?: 'fiveHour' | 'period';
 };
 export const returnTime = 1000;
 
@@ -23,8 +24,12 @@ function curve(a: Point, b: Point, active: boolean) {
 }
 type Curve = ReturnType<typeof curve>;
 
-function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: boolean, background: boolean) {
-  const color = reverse ? '#39ffb6' : background ? '#a1a8b2' : '#44deff';
+function quotaColor(quota: NonNullable<Route['quota']>) {
+  return quota === 'period' ? '#7f1d1d' : '#ef4444';
+}
+
+function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: boolean, background: boolean, quota?: Route['quota']) {
+  const color = quota ? quotaColor(quota) : reverse ? '#39ffb6' : background ? '#a1a8b2' : '#44deff';
   const step = 2 / Math.max(edge.distance, 1);
   ctx.fillStyle = color;
   for (let i = 10; i >= 0; i--) {
@@ -39,7 +44,8 @@ function drop(ctx: CanvasRenderingContext2D, edge: Curve, t: number, reverse: bo
     ctx.arc(x, y, 2.6 - .18 * i, 0, 2 * Math.PI);
     ctx.fill();
     if (!i) {
-      ctx.drawImage(reverse ? green : background ? gray : cyan, x - 9, y - 9, 18, 18);
+      const image = quota ? quota === 'period' ? periodRed : fiveHourRed : reverse ? green : background ? gray : cyan;
+      ctx.drawImage(image, x - 9, y - 9, 18, 18);
       ctx.fillStyle = '#fff';
       ctx.beginPath();
       ctx.arc(x, y, 1.6, 0, 2 * Math.PI);
@@ -61,6 +67,7 @@ function glow(color: string) {
   return tile;
 }
 const cyan = glow('#44deff'), green = glow('#39ffb6'), gray = glow('#a1a8b2');
+const fiveHourRed = glow('#ef4444'), periodRed = glow('#7f1d1d');
 
 export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElement) {
   const bg = base.getContext('2d')!, ctx = overlay.getContext('2d')!;
@@ -83,7 +90,9 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
     for (const { line, tasks, leg, running, returning } of edges) {
       const state = running.length ? running.every(t => t.state === 'background') ? 'background' : 'running'
         : returning.length ? 'returning' : tasks.find(t => t.state !== 'finished')?.state ?? 'finished';
-      ctx.strokeStyle = state === 'background' ? '#7d8794' : state === 'running' ? '#29bcd9'
+      const quota = tasks.find(t => t.quota)?.quota;
+      const completed = state === 'returning' || state === 'finished' && !tasks.every(t => t.background);
+      ctx.strokeStyle = quota && completed ? quotaColor(quota) : state === 'background' ? '#7d8794' : state === 'running' ? '#29bcd9'
         : state === 'finished' && tasks.every(t => t.background) ? '#7d8794'
         : state === 'returning' || state === 'finished' ? '#39ffb6'
         : state === 'waiting' ? '#ffb84d' : '#ff637e';
@@ -98,7 +107,7 @@ export function createAnimation(base: HTMLCanvasElement, overlay: HTMLCanvasElem
           const elapsed = Math.max(0, now - group[i].since);
           const t = reverse ? elapsed / (returnTime / 2) - (1 - leg)
             : ((elapsed / period + i / count) % 1) * 2.35 - leg;
-          if (t >= 0 && t <= 1) drop(ctx, line, t, reverse, group[i].state === 'background');
+          if (t >= 0 && t <= 1) drop(ctx, line, t, reverse, group[i].state === 'background', reverse ? group[i].quota : undefined);
         }
       }
     }
