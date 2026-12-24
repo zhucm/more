@@ -470,6 +470,27 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor(() => shellOutput.get(started[0])?.includes('MORE-AGENT-AGY'));
       assert.match(await run('document.querySelector(".session-name").textContent'), /^Antigravity 1$/);
       assert.equal(await run('document.querySelector(".session-status").dataset.status'), 'ready');
+      await click('#split');
+      assert.ok(await run(`(() => {
+        const panes = [...document.querySelectorAll('.pane')];
+        const terminal = panes[0].querySelector('.terminal-host');
+        const drag = (source, target) => {
+          const data = new DataTransfer();
+          const title = panes[source].querySelector('.pane-title');
+          title.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: data }));
+          panes[target].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));
+          panes[target].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+          title.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: data }));
+        };
+        if (!panes[1].querySelector('.pane-title').draggable) return false;
+        drag(1, 0);
+        const swapped = !!panes[0].querySelector('.empty') &&
+          panes[1].querySelector('.terminal-host') === terminal && panes[0].classList.contains('active');
+        drag(0, 1);
+        return swapped && panes[0].querySelector('.terminal-host') === terminal &&
+          !!panes[1].querySelector('.empty') && panes[1].classList.contains('active');
+      })()`), 'Empty startup panes must drag in both directions without replacing the terminal');
+      await click('#split');
       const write = (id, data) => run(`window.pstation.write(${JSON.stringify(id)}, ${JSON.stringify(data)})`);
       const titleCommand = (title, wait = 2) => mac
         ? String.raw`printf '\e]633;C;codex\a\e]7501;state=working:app=codex\a\e]0;%s\a' '${title} | project'; sleep ${wait}` + '\r'
@@ -723,11 +744,34 @@ app.on('browser-window-created', (_event, window) => {
       await waitFor(() => JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'))[0].aliases?.['second-id'] === 'Manual name');
       assert.equal(await run('document.querySelectorAll(".pane:not([hidden]) .terminal-host").length'), 2);
       assert.match(await run('getComputedStyle(document.querySelector(".pane.active .pane-header")).boxShadow'), /53, 224, 111/);
+      const widths = () => run('[...document.querySelectorAll(".pane")].map(pane => pane.clientWidth)');
       await run(`document.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'ArrowUp', altKey: true, ${mac ? 'metaKey' : 'ctrlKey'}: true, bubbles: true,
       }))`);
       assert.equal(await run('document.querySelector(".pane.active") === document.querySelector(".pane")'), true);
-      const widths = () => run('[...document.querySelectorAll(".pane")].map(pane => pane.clientWidth)');
+      const paneTitles = () => run('[...document.querySelectorAll(".pane")].map(pane => pane.querySelector(".pane-title").textContent)');
+      const titlesBeforeSwap = await paneTitles();
+      const widthsBeforeSwap = await widths();
+      assert.ok(await run(`(() => {
+        const panes = [...document.querySelectorAll('.pane')];
+        window.hostsBeforeSwap = panes.map(pane => pane.querySelector('.terminal-host'));
+        const data = new DataTransfer();
+        const title = panes[0].querySelector('.pane-title');
+        title.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: data }));
+        panes[1].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));
+        const highlighted = panes[1].classList.contains('swap-target');
+        panes[1].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+        title.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: data }));
+        return highlighted && !document.querySelector('.swap-target');
+      })()`));
+      assert.deepEqual(await paneTitles(), titlesBeforeSwap.toReversed());
+      assert.deepEqual(await widths(), widthsBeforeSwap);
+      assert.ok(await run(`(() => {
+        const panes = [...document.querySelectorAll('.pane')];
+        return panes[1].classList.contains('active') && panes.every((pane, index) =>
+          pane.querySelector('.terminal-host') === window.hostsBeforeSwap[1 - index]);
+      })()`), 'Dragging a title must swap the existing terminals and keep focus on the dragged session');
+      await click('.pane:first-child .pane-title');
       const [leftBefore, rightBefore] = await widths();
       await run(`(() => {
         const divider = document.querySelector('#split-divider');

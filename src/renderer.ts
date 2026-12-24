@@ -73,6 +73,7 @@ const resetTimeFormat = new Intl.DateTimeFormat('zh-CN', {
 let usageTimer: number | undefined;
 let split = false;
 let leftPaneShare = 50;
+let draggedPane: number | undefined;
 let dividerGrabOffset = 0;
 let sidebarGrabOffset = 0;
 let sidebarWidth = 300;
@@ -280,9 +281,10 @@ function renderPanes(focus = false, refreshUsage = false) {
     const surface = pane.querySelector<HTMLElement>('.surface')!;
     const title = pane.querySelector<HTMLButtonElement>('.pane-title')!;
     pane.classList.toggle('active', index === activePane);
+    title.draggable = split;
     const emptyTitle = split ? (index === 0 ? '左侧会话' : '右侧会话') : 'Welcome';
     title.textContent = session ? `${session.project.name} / ${session.name}` : emptyTitle;
-    title.title = title.textContent;
+    title.title = title.draggable ? `${title.textContent}\n拖动到另一侧以互换会话` : title.textContent;
     if (session?.agent) {
       title.replaceChildren(`${session.project.name} / `, agentIcon(session.agent), session.name);
     }
@@ -947,14 +949,52 @@ async function closeSession(index: number) {
   }
 }
 
+function clearPaneDrag() {
+  draggedPane = undefined;
+  for (const pane of panes) pane.classList.remove('swap-target');
+}
+
 for (const [index, pane] of panes.entries()) {
+  const title = pane.querySelector<HTMLButtonElement>('.pane-title')!;
   pane.addEventListener('focusin', () => {
     if (activePane === index) return;
     activePane = index;
     renderPanes();
     renderTree();
   });
-  pane.querySelector<HTMLButtonElement>('.pane-title')!.onclick = () => {
+  title.onclick = () => {
+    activePane = index;
+    renderPanes(true);
+    renderTree();
+  };
+  title.ondragstart = event => {
+    if (!title.draggable) {
+      event.preventDefault();
+      return;
+    }
+    draggedPane = index;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(index));
+    }
+  };
+  title.ondragend = clearPaneDrag;
+  pane.ondragover = event => {
+    if (draggedPane === undefined || draggedPane === index || !split) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    pane.classList.add('swap-target');
+  };
+  pane.ondragleave = event => {
+    if (event.relatedTarget instanceof Node && pane.contains(event.relatedTarget)) return;
+    pane.classList.remove('swap-target');
+  };
+  pane.ondrop = event => {
+    const source = draggedPane;
+    clearPaneDrag();
+    if (source === undefined || source === index || !split) return;
+    event.preventDefault();
+    [assignments[source], assignments[index]] = [assignments[index], assignments[source]];
     activePane = index;
     renderPanes(true);
     renderTree();
