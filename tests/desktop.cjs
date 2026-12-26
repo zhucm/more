@@ -179,6 +179,7 @@ let failedStart;
 let clipboardRequests = 0;
 let kimiUsageRequests = 0;
 let kimiCompleted = false;
+let kimiResetAt = 0;
 let codexRecovered = false;
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
@@ -207,7 +208,8 @@ ipcMain.handle = (channel, handler) => handle(channel, (...args) => {
   }
   if (channel === 'agent:rate-limits' && args[1] === 'kimi') {
     kimiUsageRequests++;
-    if (kimiCompleted) return { agent: 'kimi', fiveHour: 0, monthly: 35 };
+    if (kimiCompleted) return { agent: 'kimi', fiveHour: Date.now() >= kimiResetAt ? 100 : 0, monthly: 35,
+      resetsAt: { fiveHour: kimiResetAt } };
     return kimiUsageRequests === 2 ? { agent: 'kimi', fiveHour: 64, monthly: 37,
       resetsAt: { fiveHour: Date.UTC(2099, 0, 2, 16, 3), monthly: Date.UTC(2099, 0, 31, 16) } } : { agent: 'kimi' };
   }
@@ -642,12 +644,14 @@ app.on('browser-window-created', (_event, window) => {
       });
       await waitFor(() => kimiOutput().includes('KIMI-DONE'));
       kimiCompleted = true;
+      kimiResetAt = Date.now() + 4000;
       await waitFor('document.querySelector(".session-status").dataset.status === "complete"');
       await waitFor('document.querySelectorAll(".map-list [data-state=returning]").length === 3');
       await waitFor(() => kimiOutput().includes('KIMI-IDLE-AGAIN'));
       await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "0%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "35%"');
       assert.equal(await run('getComputedStyle(document.querySelector("[data-window=fiveHour] .usage-percent")).color'), 'rgb(255, 59, 48)');
-      assert.deepEqual(await resetTimes(), ['', '']);
+      assert.match((await resetTimes())[0], /^\d{2}:\d{2}$/);
+      assert.equal((await resetTimes())[1], '');
       await waitFor('!document.querySelector(".map-list [data-state=returning]")');
       await waitFor('document.querySelector(".session-status").dataset.status === "ready"');
       await waitFor(`document.querySelector('[data-key="m:kimi-demo#low"] .model-effort')?.textContent === 'low'`);
@@ -662,6 +666,9 @@ app.on('browser-window-created', (_event, window) => {
       })()`), 'Finished task circles must be green unless a quota warning takes priority');
       await waitFor(hasColor('#map-flow', 239, 68, 68));
       assert.deepEqual(await requestStats(), [beforePrompt[0] + 1, beforePrompt[1] + 1, beforePrompt[2], 0, 0]);
+      await waitFor('document.querySelector("[data-window=fiveHour] .usage-percent").textContent === "100%" && document.querySelector("[data-window=weekly] .usage-percent").textContent === "35%"');
+      assert.deepEqual(await resetTimes(), ['', '']);
+      assert.equal(await run('document.querySelector(\'[data-key="a:kimi"]\').dataset.quota'), undefined);
       await run(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange'))`);
       await write(started[1], '完全在后台执行任务\r');
       await waitFor(async () => {
@@ -752,18 +759,23 @@ app.on('browser-window-created', (_event, window) => {
       const paneTitles = () => run('[...document.querySelectorAll(".pane")].map(pane => pane.querySelector(".pane-title").textContent)');
       const titlesBeforeSwap = await paneTitles();
       const widthsBeforeSwap = await widths();
-      assert.ok(await run(`(() => {
+      const targetHighlight = await run(`(() => {
         const panes = [...document.querySelectorAll('.pane')];
         window.hostsBeforeSwap = panes.map(pane => pane.querySelector('.terminal-host'));
         const data = new DataTransfer();
         const title = panes[0].querySelector('.pane-title');
         title.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: data }));
         panes[1].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));
+        const style = getComputedStyle(panes[1]);
         const highlighted = panes[1].classList.contains('swap-target');
+        const outline = [style.outlineStyle, style.outlineWidth, style.outlineColor];
         panes[1].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
         title.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: data }));
-        return highlighted && !document.querySelector('.swap-target');
-      })()`));
+        return { highlighted, outline, cleared: !document.querySelector('.swap-target') };
+      })()`);
+      assert.deepEqual(targetHighlight, {
+        highlighted: true, outline: ['solid', '1px', 'rgb(142, 189, 255)'], cleared: true,
+      });
       assert.deepEqual(await paneTitles(), titlesBeforeSwap.toReversed());
       assert.deepEqual(await widths(), widthsBeforeSwap);
       assert.ok(await run(`(() => {

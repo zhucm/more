@@ -1183,6 +1183,14 @@ async function refreshRateLimits(agent: Agent, request: number) {
     const valid = limits.fiveHour !== undefined || limits.weekly !== undefined || limits.monthly !== undefined;
     if (valid) usageCache.set(agent, limits);
     renderRateLimits(agent, valid ? limits : usageCache.get(agent), !valid);
+    if (valid) {
+      const now = Date.now();
+      const resets = Object.values(limits.resetsAt ?? {}).filter((reset): reset is number =>
+        typeof reset === 'number' && reset > now);
+      if (resets.length) {
+        usageTimer = window.setTimeout(refreshCurrentRateLimits, Math.min(...resets) - now + 1000);
+      }
+    }
   } catch {
     if (request !== usageRequest) return;
     renderRateLimits(agent, usageCache.get(agent), true);
